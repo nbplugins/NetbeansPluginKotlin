@@ -105,10 +105,11 @@ public class KotlinSourcePathProvider extends SourcePathProvider {
      * Translates a Kotlin class path (for example {@code some/pkg/FileKt}) to the url of the
      * Kotlin source file that declares it.
      *
-     * <p>Successful resolutions are cached for the lifetime of the session. Misses are not
-     * cached: a path may be requested before its project is opened, and the provider is not
-     * notified about project or source changes, so a cached miss would keep the frame
-     * unresolvable until the session restarts.</p>
+     * <p>Successful resolutions are cached, but the cache key contains the session's source
+     * roots: when the session switches to another set of roots (for example another checkout of
+     * the same sources), the previously cached urls no longer apply. Misses are not cached at
+     * all: a path may be requested before its project is opened, and the provider is not notified
+     * about project or source changes.</p>
      *
      * @param relativePath slash-separated class path reported by the debugger
      * @param global whether the global path should be used (not used; open projects are searched)
@@ -119,15 +120,33 @@ public class KotlinSourcePathProvider extends SourcePathProvider {
         if (relativePath == null || relativePath.isEmpty()) {
             return null;
         }
-        String cached = urlCache.get(relativePath);
+        String[] sessionRoots = sessionSourceRoots();
+        String cacheKey = cacheKey(relativePath, sessionRoots);
+        String cached = urlCache.get(cacheKey);
         if (cached != null) {
             return cached;
         }
-        String url = resolve(relativePath);
+        String url = resolve(relativePath, sessionRoots);
         if (url != null) {
-            urlCache.put(relativePath, url);
+            urlCache.put(cacheKey, url);
         }
         return url;
+    }
+
+    /**
+     * Builds the cache key of a path. The session roots participate in the key so that a change
+     * of the roots invalidates the previously resolved urls.
+     *
+     * @param relativePath slash-separated class path
+     * @param sessionRoots the session's source roots, in their reported order
+     * @return the cache key
+     */
+    private static String cacheKey(String relativePath, String[] sessionRoots) {
+        if (sessionRoots.length == 0) {
+            return relativePath;
+        }
+        // '\u0000' cannot occur in a file-system path or a class name.
+        return String.join("\u0000", sessionRoots) + '\u0000' + relativePath;
     }
 
     /**
@@ -135,10 +154,10 @@ public class KotlinSourcePathProvider extends SourcePathProvider {
      * files under the source roots of the current debugger session.
      *
      * @param relativePath slash-separated class path
+     * @param sessionRoots the session's source roots, in their reported order
      * @return the source url, or {@code null}
      */
-    private String resolve(String relativePath) {
-        String[] sessionRoots = sessionSourceRoots();
+    private static String resolve(String relativePath, String[] sessionRoots) {
         if (sessionRoots.length > 0) {
             String url = resolveInOpenProjects(relativePath, sessionRoots);
             if (url != null) {
