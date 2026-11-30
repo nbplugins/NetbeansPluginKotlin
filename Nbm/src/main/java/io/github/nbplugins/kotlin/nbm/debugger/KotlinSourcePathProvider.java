@@ -23,7 +23,9 @@ import java.beans.PropertyChangeListener;
 import java.beans.PropertyChangeSupport;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Set;
 import io.github.nbplugins.kotlin.nbm.projectsextensions.KotlinProjectHelper;
 import org.netbeans.api.project.Project;
 import org.netbeans.api.project.ui.OpenProjects;
@@ -34,14 +36,16 @@ import org.openide.filesystems.FileObject;
 /**
  * Resolves Kotlin class paths reported by the JPDA debugger to the Kotlin source files.
  *
- * <p>The provider answers only for paths that name Kotlin classes or Kotlin file facades; all
- * other questions are left to the default Java {@code SourcePathProvider}, which is registered
- * next to this one. The debugger composes every registered provider into a compound provider, so
- * returning {@code null}/empty values here does not hide Java sources.</p>
+ * <p>The provider answers only for paths that name Kotlin classes, Kotlin source files or Kotlin
+ * file facades; all other questions are left to the default Java {@code SourcePathProvider},
+ * which is registered next to this one. The debugger composes every registered provider into a
+ * compound provider, so returning {@code null}/empty values here does not hide Java sources.</p>
  *
  * <p>Unlike the original implementation, this class does not extend the friend-only
  * {@code org.netbeans.modules.debugger.jpda.projects.SourcePathProviderImpl}; the lookup is done by
- * {@link KotlinSourcePathMapper}.</p>
+ * {@link KotlinSourcePathMapper}. The session's own source roots are read through the public
+ * {@link SourcePathProvider} SPI, so the sources of the debugged project take precedence over an
+ * identically named class in another open project.</p>
  *
  * @author Alexander.Baratynski
  */
@@ -50,12 +54,12 @@ public class KotlinSourcePathProvider extends SourcePathProvider {
     /** Maximum number of resolved paths kept in the cache. */
     private static final int URL_CACHE_SIZE = 100;
 
-    /** Cache value for a path that did not resolve to any Kotlin source. */
-    private static final String NOT_FOUND = "";
-
     private static final String[] EMPTY = new String[0];
 
-    /** Access-ordered cache {@code relativePath -> url or NOT_FOUND}, guarded by itself. */
+    /** Debugger session context; {@code null} when the provider is created outside a session. */
+    private final ContextProvider contextProvider;
+
+    /** Access-ordered cache {@code relativePath -> url}, guarded by itself. */
     private final Map<String, String> urlCache =
             Collections.synchronizedMap(new LinkedHashMap<String, String>(16, 0.75f, true) {
                 @Override
@@ -71,14 +75,16 @@ public class KotlinSourcePathProvider extends SourcePathProvider {
      * outside a session.
      */
     public KotlinSourcePathProvider() {
+        this.contextProvider = null;
     }
 
     /**
      * Creates the provider for a debugger session.
      *
-     * @param contextProvider the debugger session context (not used by this provider)
+     * @param contextProvider the debugger session context, used to read the session's source roots
      */
     public KotlinSourcePathProvider(ContextProvider contextProvider) {
+        this.contextProvider = contextProvider;
     }
 
     /**
@@ -99,6 +105,11 @@ public class KotlinSourcePathProvider extends SourcePathProvider {
      * Translates a Kotlin class path (for example {@code some/pkg/FileKt}) to the url of the
      * Kotlin source file that declares it.
      *
+     * <p>Successful resolutions are cached for the lifetime of the session. Misses are not
+     * cached: a path may be requested before its project is opened, and the provider is not
+     * notified about project or source changes, so a cached miss would keep the frame
+     * unresolvable until the session restarts.</p>
+     *
      * @param relativePath slash-separated class path reported by the debugger
      * @param global whether the global path should be used (not used; open projects are searched)
      * @return the source url, or {@code null} when no Kotlin source matches
@@ -109,31 +120,86 @@ public class KotlinSourcePathProvider extends SourcePathProvider {
             return null;
         }
         String cached = urlCache.get(relativePath);
-        if (cached == null) {
-            String url = resolve(relativePath);
-            cached = url == null ? NOT_FOUND : url;
-            urlCache.put(relativePath, cached);
+        if (cached != null) {
+            return cached;
         }
-        return NOT_FOUND.equals(cached) ? null : cached;
+        String url = resolve(relativePath);
+        if (url != null) {
+            urlCache.put(relativePath, url);
+        }
+        return url;
     }
 
     /**
-     * Searches the open Kotlin projects for the source of the given class path.
+     * Searches the open Kotlin projects for the source of the given class path, preferring the
+     * files under the source roots of the current debugger session.
      *
      * @param relativePath slash-separated class path
      * @return the source url, or {@code null}
      */
-    private static String resolve(String relativePath) {
+    private String resolve(String relativePath) {
+        String[] sessionRoots = sessionSourceRoots();
+        if (sessionRoots.length > 0) {
+            String url = resolveInOpenProjects(relativePath, sessionRoots);
+            if (url != null) {
+                return url;
+            }
+        }
+        return resolveInOpenProjects(relativePath, null);
+    }
+
+    /**
+     * Searches the Kotlin source files of the open projects for the given path.
+     *
+     * @param relativePath slash-separated class path
+     * @param rootPaths absolute source roots to restrict the search to, or {@code null} to
+     *        search the whole projects
+     * @return the source url, or {@code null}
+     */
+    private static String resolveInOpenProjects(String relativePath, String[] rootPaths) {
         for (Project project : OpenProjects.getDefault().getOpenProjects()) {
             if (!KotlinProjectHelper.INSTANCE.checkProject(project)) {
                 continue;
             }
-            FileObject file = KotlinSourcePathMapper.findSourceFile(project, relativePath);
+            FileObject file = rootPaths == null
+                    ? KotlinSourcePathMapper.findSourceFile(project, relativePath)
+                    : KotlinSourcePathMapper.findSourceFileUnderRoots(project, relativePath, rootPaths);
             if (file != null) {
                 return file.toURL().toString();
             }
         }
         return null;
+    }
+
+    /**
+     * Reads the source roots of the current debugger session from the other providers registered
+     * in it (the default Java provider reports the project and library sources).
+     *
+     * <p>A provider constructed for the global debugger root has no session properties, so its
+     * {@code getSourceRoots} can fail; such a provider simply contributes nothing.</p>
+     *
+     * @return absolute source roots of the session, empty when they are not available
+     */
+    private String[] sessionSourceRoots() {
+        if (contextProvider == null) {
+            return EMPTY;
+        }
+        try {
+            Set<String> roots = new LinkedHashSet<>();
+            for (SourcePathProvider provider : contextProvider.lookup(null, SourcePathProvider.class)) {
+                if (provider == this) {
+                    continue;
+                }
+                String[] providerRoots = provider.getSourceRoots();
+                if (providerRoots != null) {
+                    Collections.addAll(roots, providerRoots);
+                }
+            }
+            return roots.toArray(new String[0]);
+        } catch (RuntimeException | LinkageError ex) {
+            // The session lookup is optional: fall back to scanning the open projects.
+            return EMPTY;
+        }
     }
 
     /**

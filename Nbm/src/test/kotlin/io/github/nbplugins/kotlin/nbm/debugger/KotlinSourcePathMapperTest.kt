@@ -17,8 +17,10 @@
  *******************************************************************************/
 package io.github.nbplugins.kotlin.nbm.debugger
 
+import java.io.File
 import org.jetbrains.kotlin.builder.KotlinPsiManager
 import org.jetbrains.kotlin.psi.KtFile
+import org.openide.filesystems.FileUtil
 import utils.KotlinTestCase
 
 /**
@@ -109,5 +111,58 @@ class KotlinSourcePathMapperTest : KotlinTestCase("Kotlin source path mapper", "
 
     fun testFindSourceFileReturnsNullForEmptyPath() {
         assertNull(KotlinSourcePathMapper.findSourceFile(project, ""))
+    }
+
+    fun testSourceFileExtensionIsNotTreatedAsNestedClass() {
+        // `debugger/Foo.kt` normalizes to `debugger.Foo.kt`, a prefix of class `debugger.Foo`
+        // declared in Early.kt; the class prefix rule must not claim it.
+        assertFalse(KotlinSourcePathMapper.matches(ktFile("Early.kt"), "debugger/Foo.kt"))
+        assertTrue(KotlinSourcePathMapper.matches(ktFile("Foo.kt"), "debugger/Foo.kt"))
+    }
+
+    fun testSourcePathIsMatchedByDeclaredPackage() {
+        val file = KotlinSourcePathMapper.findSourceFile(project, "debugger/Foo.kt")
+        assertNotNull(file)
+        assertEquals("Foo.kt", file!!.nameExt)
+        assertNull(KotlinSourcePathMapper.findSourceFile(project, "other/place/Foo.kt"))
+    }
+
+    fun testJavaSourcePathDoesNotMatchKotlinFile() {
+        assertFalse(KotlinSourcePathMapper.matches(ktFile("Foo.kt"), "debugger/Foo.java"))
+    }
+
+    fun testFindSourceFileUnderRootsForFileInRoot() {
+        val root = FileUtil.toFile(dir).absolutePath
+        val file = KotlinSourcePathMapper.findSourceFileUnderRoots(
+                project, "debugger/DebugSample", arrayOf(root))
+        assertNotNull(file)
+        assertEquals("DebugSample.kt", file!!.nameExt)
+    }
+
+    fun testFindSourceFileUnderRootsIgnoresFilesOutsideRoot() {
+        val otherRoot = FileUtil.toFile(dir.getFileObject("TopLevel.kt")).absolutePath
+        assertNull(KotlinSourcePathMapper.findSourceFileUnderRoots(
+                project, "debugger/DebugSample", arrayOf(otherRoot)))
+    }
+
+    fun testFindSourceFileUnderRootsReturnsNullForNoRoots() {
+        assertNull(KotlinSourcePathMapper.findSourceFileUnderRoots(
+                project, "debugger/DebugSample", emptyArray()))
+        assertNull(KotlinSourcePathMapper.findSourceFileUnderRoots(
+                project, "debugger/DebugSample", null))
+    }
+
+    fun testFindSourceFileUnderRootsReturnsNullForEmptyPath() {
+        val root = FileUtil.toFile(dir).absolutePath
+        assertNull(KotlinSourcePathMapper.findSourceFileUnderRoots(
+                project, "", arrayOf(root)))
+    }
+
+    fun testFindSourceFileUnderRootsAcceptsRootWithTrailingSeparator() {
+        val root = FileUtil.toFile(dir).absolutePath + File.separator
+        val file = KotlinSourcePathMapper.findSourceFileUnderRoots(
+                project, "debugger/DebugSample", arrayOf(root))
+        assertNotNull(file)
+        assertEquals("DebugSample.kt", file!!.nameExt)
     }
 }
