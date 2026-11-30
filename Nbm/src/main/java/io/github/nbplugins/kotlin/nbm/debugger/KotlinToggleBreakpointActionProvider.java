@@ -1,6 +1,7 @@
 /**
  * *****************************************************************************
  * Copyright 2000-2016 JetBrains s.r.o.
+ * Copyright 2026 nbplugins contributors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -16,7 +17,7 @@
  *
  ******************************************************************************
  */
-package org.jetbrains.kotlin.debugger;
+package io.github.nbplugins.kotlin.nbm.debugger;
 
 import java.beans.PropertyChangeEvent;
 import java.beans.PropertyChangeListener;
@@ -37,89 +38,118 @@ import org.netbeans.api.debugger.jpda.LineBreakpoint;
 import org.netbeans.api.debugger.jpda.MethodBreakpoint;
 import org.netbeans.api.debugger.jpda.event.JPDABreakpointEvent;
 import org.netbeans.api.debugger.jpda.event.JPDABreakpointListener;
-import org.netbeans.modules.debugger.jpda.EditorContextBridge;
 import org.netbeans.spi.debugger.ActionsProvider;
 import org.netbeans.spi.debugger.ActionsProviderSupport;
 import org.netbeans.spi.debugger.ContextProvider;
+import org.netbeans.spi.debugger.jpda.EditorContext;
 import org.openide.filesystems.FileObject;
 import org.openide.filesystems.URLMapper;
 
 /**
+ * Toggles a breakpoint in the Kotlin file currently shown in the editor.
+ *
+ * <p>The provider handles the {@code toggleBreakpoint} action for the {@code text/x-kotlin} MIME
+ * type and asks the debugger's {@link EditorContext} for the current position. The context is
+ * obtained through {@link KotlinEditorContextAccess} (public SPI) instead of the friend-only
+ * {@code EditorContextBridge}.</p>
  *
  * @author Alexander.Baratynski
  */
 @ActionsProvider.Registrations({
-    @ActionsProvider.Registration(path="", actions={ "toggleBreakpoint" }, activateForMIMETypes={ "text/x-kotlin" }),
-    @ActionsProvider.Registration(path="netbeans-JPDASession", actions={ "toggleBreakpoint" }, activateForMIMETypes={ "text/x-kotlin" })
+    @ActionsProvider.Registration(path="", actions={ "toggleBreakpoint" }, activateForMIMETypes={ KotlinToggleBreakpointActionProvider.KOTLIN_MIME_TYPE }),
+    @ActionsProvider.Registration(path="netbeans-JPDASession", actions={ "toggleBreakpoint" }, activateForMIMETypes={ KotlinToggleBreakpointActionProvider.KOTLIN_MIME_TYPE })
 })
-public class KotlinToggleBreakpointActionProvider extends ActionsProviderSupport 
-    implements PropertyChangeListener {
+public class KotlinToggleBreakpointActionProvider extends ActionsProviderSupport
+        implements PropertyChangeListener {
+
+    /** MIME type of Kotlin sources, as registered by the plugin's language support. */
+    static final String KOTLIN_MIME_TYPE = "text/x-kotlin";
 
     private JPDADebugger debugger;
-    private Map<Breakpoint, Object> annotations = new HashMap<>();
-    
+    private final Map<Breakpoint, Object> annotations = new HashMap<>();
+
+    /**
+     * Creates the provider for the global debugger root, where no session (and thus no
+     * {@link JPDADebugger}) exists.
+     */
     public KotlinToggleBreakpointActionProvider() {
-        EditorContextBridge.getContext().
-                addPropertyChangeListener(KotlinToggleBreakpointActionProvider.this);
+        addEditorContextListener();
         enableAllActions();
     }
-    
+
+    /**
+     * Creates the provider for a debugger session.
+     *
+     * @param lookupProvider the session context; the {@link JPDADebugger} may be absent when the
+     *                       provider is instantiated for the global debugger root
+     */
     public KotlinToggleBreakpointActionProvider(ContextProvider lookupProvider) {
         debugger = lookupProvider.lookupFirst(null, JPDADebugger.class);
-        debugger.addPropertyChangeListener(JPDADebugger.PROP_STATE, 
-                KotlinToggleBreakpointActionProvider.this);
+        if (debugger != null) {
+            debugger.addPropertyChangeListener(JPDADebugger.PROP_STATE, this);
+        }
         enableAllActions();
-        EditorContextBridge.getContext().
-                addPropertyChangeListener(KotlinToggleBreakpointActionProvider.this);
+        addEditorContextListener();
     }
-    
+
+    /** Registers this provider as a listener of the editor context, when available. */
+    private void addEditorContextListener() {
+        EditorContext context = KotlinEditorContextAccess.get();
+        if (context != null) {
+            context.addPropertyChangeListener(this);
+        }
+    }
+
     private void destroy() {
-        debugger.removePropertyChangeListener(JPDADebugger.PROP_STATE, this);
-        EditorContextBridge.getContext().removePropertyChangeListener(this);
+        if (debugger != null) {
+            debugger.removePropertyChangeListener(JPDADebugger.PROP_STATE, this);
+            debugger = null;
+        }
+        EditorContext context = KotlinEditorContextAccess.get();
+        if (context != null) {
+            context.removePropertyChangeListener(this);
+        }
     }
-    
-    @Override 
+
+    @Override
     public boolean isEnabled(Object action) {
         return true;
     }
-    
+
     @Override
     public void doAction(Object o) {
+        EditorContext context = KotlinEditorContextAccess.get();
+        if (context == null) {
+            return;
+        }
         DebuggerManager manager = DebuggerManager.getDebuggerManager();
         JPDABreakpoint breakpoint;
-        
-        final int lineNumber = EditorContextBridge.getContext().getCurrentLineNumber();
+
+        final int lineNumber = context.getCurrentLineNumber();
         if (lineNumber < 0) {
             return;
         }
-        final String urlStr = EditorContextBridge.getContext().getCurrentURL();
-        
-        if ("".equals(urlStr.trim())) {
+        final String urlStr = context.getCurrentURL();
+        if (urlStr == null || urlStr.trim().isEmpty()) {
             return;
         }
-        
+
         Pair<String, String> functionNameAndClassName = KotlinDebugUtils.getFunctionNameAndContainingClass(urlStr, lineNumber);
         if (functionNameAndClassName != null) {
-            MethodBreakpoint mBr = KotlinDebugUtils.findMethodBreakpoint(manager, functionNameAndClassName.getFirst(), 
+            MethodBreakpoint mBr = KotlinDebugUtils.findMethodBreakpoint(manager, functionNameAndClassName.getFirst(),
                     functionNameAndClassName.getSecond());
             if (mBr != null) {
                 manager.removeBreakpoint(mBr);
-                Object annotation = annotations.get(mBr);
-                if (annotation != null) {
-                    EditorContextBridge.getContext().removeAnnotation(annotation);
-                }
+                removeAnnotation(context, mBr);
                 return;
             }
-            breakpoint = MethodBreakpoint.create(functionNameAndClassName.getFirst(), 
+            breakpoint = MethodBreakpoint.create(functionNameAndClassName.getFirst(),
                     functionNameAndClassName.getSecond());
         } else {
             LineBreakpoint lBr = KotlinDebugUtils.findBreakpoint(urlStr, lineNumber);
             if (lBr != null) {
                 manager.removeBreakpoint(lBr);
-                Object annotation = annotations.get(lBr);
-                if (annotation != null) {
-                    EditorContextBridge.getContext().removeAnnotation(annotation);
-                }
+                removeAnnotation(context, lBr);
                 return;
             }
             breakpoint = LineBreakpoint.create(urlStr, lineNumber);
@@ -129,19 +159,22 @@ public class KotlinToggleBreakpointActionProvider extends ActionsProviderSupport
             }
             ((LineBreakpoint) breakpoint).setPreferredClassName(className);
         }
-        
+
         breakpoint.addJPDABreakpointListener(new JPDABreakpointListener() {
             @Override
             public void breakpointReached(final JPDABreakpointEvent event) {
-                SwingUtilities.invokeLater(new Runnable(){
+                SwingUtilities.invokeLater(new Runnable() {
                     @Override
                     public void run() {
-                        EditorContextBridge.getContext().showSource(urlStr, lineNumber, null);
+                        EditorContext current = KotlinEditorContextAccess.get();
+                        if (current != null) {
+                            current.showSource(urlStr, lineNumber, null);
+                        }
                     }
                 });
             }
         });
-        
+
         Object annotation = KotlinDebugUtils.annotate(breakpoint, urlStr, lineNumber);
         if (annotation != null) {
             annotations.put(breakpoint, annotation);
@@ -149,39 +182,56 @@ public class KotlinToggleBreakpointActionProvider extends ActionsProviderSupport
         manager.addBreakpoint(breakpoint);
     }
 
+    /**
+     * Removes the plugin's own breakpoint annotation for a breakpoint being toggled off.
+     *
+     * @param context the editor context
+     * @param breakpoint the breakpoint being removed
+     */
+    private void removeAnnotation(EditorContext context, Breakpoint breakpoint) {
+        Object annotation = annotations.remove(breakpoint);
+        if (annotation != null) {
+            context.removeAnnotation(annotation);
+        }
+    }
+
     @Override
-    public Set getActions() {
+    public Set<?> getActions() {
         return Collections.singleton(ActionsManager.ACTION_TOGGLE_BREAKPOINT);
     }
 
     @Override
     public void propertyChange(PropertyChangeEvent evt) {
-        String url = EditorContextBridge.getContext().getCurrentURL();
+        EditorContext context = KotlinEditorContextAccess.get();
+        if (context == null) {
+            return;
+        }
+        String url = context.getCurrentURL();
         FileObject fo;
         try {
-            fo = URLMapper.findFileObject(new URL(url));
+            fo = url == null ? null : URLMapper.findFileObject(new URL(url));
         } catch (MalformedURLException ex) {
             fo = null;
         }
         setEnabled(ActionsManager.ACTION_TOGGLE_BREAKPOINT,
-                (EditorContextBridge.getContext().getCurrentLineNumber() >= 0) &&
-                        (fo != null && "text/x-kotlin".equals(fo.getMIMEType())));
+                (context.getCurrentLineNumber() >= 0) &&
+                        (fo != null && KOTLIN_MIME_TYPE.equals(fo.getMIMEType())));
         if (debugger != null && debugger.getState() == JPDADebugger.STATE_DISCONNECTED) {
             destroy();
         }
     }
-    
-        @Override
-        public void postAction(final Object action, final Runnable actionPerformedNotifier) {
-            SwingUtilities.invokeLater(new Runnable() {
-                @Override
-                public void run() {
-                    doAction(action);
-//                    actionPerformedNotifier.run();
-                }
-            });
-        }
-    
+
+    @Override
+    public void postAction(final Object action, final Runnable actionPerformedNotifier) {
+        SwingUtilities.invokeLater(new Runnable() {
+            @Override
+            public void run() {
+                doAction(action);
+//                actionPerformedNotifier.run();
+            }
+        });
+    }
+
     private void enableAllActions() {
         setEnabled(ActionsManager.ACTION_TOGGLE_BREAKPOINT, true);
         setEnabled(ActionsManager.ACTION_CONTINUE, true);
@@ -202,7 +252,4 @@ public class KotlinToggleBreakpointActionProvider extends ActionsProviderSupport
         setEnabled(ActionsManager.ACTION_STEP_OUT, true);
         setEnabled(ActionsManager.ACTION_STEP_OVER, true);
     }
-    
-    
-    
 }

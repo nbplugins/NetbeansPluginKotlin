@@ -55,7 +55,7 @@ compatible version. Not a separate stage — done along the way.
 - [x] **B6** — Repoint `KotlinConverter` → `submodules/IntellijCommunity@232` (no binary artifact available for j2k); re-enable J2K/diagnostics tests
 - [x] **C** — K2 Analysis API migration (C1–C10 complete). Ships as 0.7.x.
 - [x] **D** — Compiler upgrade to kotlin-compiler-ir-for-ide 2.3.21 + analysis-api 2.3.21, platform 253 (D1–D7 ✅). Ships as 0.8.x.
-- [ ] **E** — Editor UX polish and missing features (E1–E12). Ships as 0.9.x+. (E1–E8 ✅, E8.5 ✅)
+- [x] **E** — Editor UX polish and missing features (E1–E12). Ships as 0.9.x+. (E1–E8 ✅, E8.5 ✅, E9–E12 ✅)
 
 B3–B6 ship as 0.6.x on `feature/kotlin-compiler-only`; single PR after B6 passes all 169 tests.
 Stage C ships as 0.7.x; C1–C10 complete.
@@ -1114,7 +1114,26 @@ Priority order: E1 → E2 → E3 → E4 → E5 → E6 → E7 → E8 → E9 → E
   - `ProjectWizardPanel` integration
   - Variants: Kotlin/JVM application, Kotlin/JVM library, Kotlin Script
 
-- **E12** — Debugger: rewrite via reflection to bypass Friend-module restrictions (lowest priority)
+- **E12** — Kotlin debugger restored without friend-module access:
+  - The debugger integration no longer imports friend-only NetBeans classes. `EditorContext` is
+    obtained with `DebuggerManager.lookupFirst(null, EditorContext.class)`; NetBeans registers
+    exactly one implementation (`EditorContextImpl`), so the compound provider the friend bridge
+    built is not needed. `SourcePathProvider` is implemented from scratch instead of extending
+    `SourcePathProviderImpl`: the debugger composes all registered providers, so the Java provider
+    answers Java and the Kotlin provider answers only Kotlin class paths (it no longer duplicates
+    source roots).
+  - `KotlinSourcePathMapper` maps the class path written by the Kotlin SMAP (`pkg/FileKt`,
+    `pkg/File$Nested`, `pkg/File$1`) to a Kotlin file by comparing it with the FQNs of the project's
+    classes and with the file facade (`JvmFileClassUtil`), including the `$` normalisation that IDEA
+    performs in `fqNameForClassNameWithoutDollars`.
+  - `KotlinDebugUtils` and `KotlinToggleBreakpointActionProvider` are null-safe (a file may not be
+    parsable under K2, its document may be closed, and the action provider may be instantiated for
+    the global `Debugger/` root without a `JPDADebugger`). The four debugger classes moved to
+    `io.github.nbplugins.kotlin.nbm.debugger`.
+  - The `Debugger/` and `Editors/text/x-kotlin/GlyphGutterActions` layer entries are re-enabled.
+  - Unsupported: inline frames and the SMAP `*F` file-name lookup (the `SourcePathProvider` SPI
+    receives only the class path), and a compound `EditorContext` (only one implementation exists
+    today).
 
 ---
 

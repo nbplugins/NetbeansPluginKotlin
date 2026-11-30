@@ -244,6 +244,23 @@ provider.
   with its original text and removes the `.kt` in one step. The stale sibling `.class` file is
   deleted alongside the `.java` and is build output, so undo does not restore it.
 
+## NetBeans debugger integration (added for E12)
+
+The Kotlin debugger integration does **not** use stubs, reflection or friend packages. The plugin
+talks to the debugger only through public NetBeans SPIs:
+
+- `org.netbeans.spi.debugger.jpda.EditorContext` is obtained with
+  `DebuggerManager.lookupFirst(null, EditorContext.class)` (`KotlinEditorContextAccess`) instead of
+  the friend-only `org.netbeans.modules.debugger.jpda.EditorContextBridge`.
+- `KotlinSourcePathProvider` implements `org.netbeans.spi.debugger.jpda.SourcePathProvider` from
+  scratch instead of extending the friend-only
+  `org.netbeans.modules.debugger.jpda.projects.SourcePathProviderImpl`; the debugger composes all
+  registered providers, so the Java provider keeps answering Java paths.
+
+Because annotation processing is disabled (`-proc:none`), the corresponding
+`Debugger/` and `Editors/text/x-kotlin/GlyphGutterActions` layer entries are written by hand in
+`Nbm/src/main/resources/org/jetbrains/kotlin/layer.xml`.
+
 ## Active resource replacements
 
 These resource files in `Nbm/src/main/resources/` win over bundled JARs via classloader order:
