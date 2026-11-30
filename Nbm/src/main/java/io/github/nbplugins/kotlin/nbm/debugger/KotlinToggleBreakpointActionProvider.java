@@ -111,15 +111,53 @@ public class KotlinToggleBreakpointActionProvider extends ActionsProviderSupport
         }
     }
 
+    /**
+     * The action is enabled only while a Kotlin editor has focus.
+     *
+     * <p>{@code activateForMIMETypes} controls the lazy activation of the provider, not the
+     * dispatch after activation: without this check the provider would stay enabled in Java
+     * editors too, where the default Java provider also handles {@code toggleBreakpoint}.</p>
+     *
+     * @param action the debugger action
+     * @return {@code true} when the action is {@code toggleBreakpoint} and the current editor
+     *         shows a Kotlin file
+     */
     @Override
     public boolean isEnabled(Object action) {
-        return true;
+        return ActionsManager.ACTION_TOGGLE_BREAKPOINT.equals(action) && isKotlinEditor();
+    }
+
+    /** Tells whether the current editor shows a Kotlin file with a valid caret position. */
+    private static boolean isKotlinEditor() {
+        return isKotlinEditor(KotlinEditorContextAccess.get());
+    }
+
+    /**
+     * Tells whether the given context points at a Kotlin file with a valid caret position.
+     *
+     * @param context the editor context, may be {@code null}
+     * @return {@code true} when the current editor shows a Kotlin file
+     */
+    private static boolean isKotlinEditor(EditorContext context) {
+        if (context == null || context.getCurrentLineNumber() < 0) {
+            return false;
+        }
+        String url = context.getCurrentURL();
+        if (url == null || url.trim().isEmpty()) {
+            return false;
+        }
+        try {
+            FileObject file = URLMapper.findFileObject(new URL(url));
+            return file != null && KOTLIN_MIME_TYPE.equals(file.getMIMEType());
+        } catch (MalformedURLException ex) {
+            return false;
+        }
     }
 
     @Override
     public void doAction(Object o) {
         EditorContext context = KotlinEditorContextAccess.get();
-        if (context == null) {
+        if (!isKotlinEditor(context)) {
             return;
         }
         DebuggerManager manager = DebuggerManager.getDebuggerManager();
@@ -221,13 +259,26 @@ public class KotlinToggleBreakpointActionProvider extends ActionsProviderSupport
         }
     }
 
+    /**
+     * Runs the action on the event dispatch thread and reports its completion.
+     *
+     * <p>The notifier must run even when {@link #doAction} returns early (the editor is not a
+     * Kotlin file, no debugger is present) or throws; callers of
+     * {@code ActionsManager.postAction} wait for it to finish the action.</p>
+     *
+     * @param action the debugger action to perform
+     * @param actionPerformedNotifier notification run after the action finishes
+     */
     @Override
     public void postAction(final Object action, final Runnable actionPerformedNotifier) {
         SwingUtilities.invokeLater(new Runnable() {
             @Override
             public void run() {
-                doAction(action);
-//                actionPerformedNotifier.run();
+                try {
+                    doAction(action);
+                } finally {
+                    actionPerformedNotifier.run();
+                }
             }
         });
     }

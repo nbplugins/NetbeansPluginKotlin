@@ -80,9 +80,8 @@ object KotlinSourcePathMapper {
     @JvmStatic
     fun findSourceFileUnderRoots(project: Project, relativePath: String,
                                  rootPaths: Array<String>?): FileObject? {
-        if (rootPaths.isNullOrEmpty()) return null
-        val sources = collectSources(project).filter { (file, _) -> isUnderAnyRoot(file, rootPaths) }
-        return findSourceFile(sources, relativePath)
+        if (rootPaths.isNullOrEmpty() || relativePath.isEmpty()) return null
+        return findSourceFile(collectSources(project, rootPaths), relativePath)
     }
 
     /** Searches already collected sources; exact matches win over enclosing-class matches. */
@@ -117,8 +116,14 @@ object KotlinSourcePathMapper {
     /**
      * Collects the parsed Kotlin files of [project] and, for Maven projects, of the projects
      * it depends on (sources that may be open in the debugger as well).
+     *
+     * Files outside [rootPaths] are dropped *before* parsing: parsing is expensive (and reads
+     * the file contents even for cached PSI), so unrelated open projects must not be touched.
+     *
+     * @param project the project to scan
+     * @param rootPaths absolute source roots to keep, or `null` for all project sources
      */
-    private fun collectSources(project: Project): List<Pair<FileObject, KtFile>> {
+    private fun collectSources(project: Project, rootPaths: Array<String>? = null): List<Pair<FileObject, KtFile>> {
         val files = LinkedHashSet<FileObject>()
         files.addAll(KotlinPsiManager.getFilesByProject(project, true))
         if (project.isMavenProject()) {
@@ -127,6 +132,7 @@ object KotlinSourcePathMapper {
             }
         }
         return files.mapNotNull { file ->
+            if (rootPaths != null && !isUnderAnyRoot(file, rootPaths)) return@mapNotNull null
             try {
                 KotlinPsiManager.getParsedFile(file)?.let { file to it }
             } catch (ex: Exception) {
