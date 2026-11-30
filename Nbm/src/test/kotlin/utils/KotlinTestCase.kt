@@ -36,6 +36,9 @@ abstract class KotlinTestCase(name: String, dirName: String) : NbTestCase(name) 
 
     override fun setUp() {
         super.setUp()
+        // A test class that ran earlier may have materialized Lookup.getDefault() as
+        // MainLookup without the mock services; re-register them before the test uses them.
+        JavaProject.ensureMockServices()
         FakeIntellijHome.startUp()
         KotlinAnalysisAPISession.initApplicationEnvironment()
         ProjectWizardEnvironment.ensureRegistered()

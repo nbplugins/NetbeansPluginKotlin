@@ -17,6 +17,7 @@
  *******************************************************************************/
 package io.github.nbplugins.kotlin.nbm.debugger
 
+import javaproject.JavaProject
 import org.netbeans.junit.NbTestCase
 
 /**
@@ -24,6 +25,13 @@ import org.netbeans.junit.NbTestCase
  * is present, and repeated lookups must return the same service instance.
  */
 class KotlinEditorContextAccessTest : NbTestCase("Kotlin editor context access") {
+
+    override fun setUp() {
+        super.setUp()
+        // The debugger API starts global lookups on its own threads; make sure the test JVM has
+        // the mock services even when an earlier test class materialized the default lookup.
+        JavaProject.ensureMockServices()
+    }
 
     fun testGetDoesNotThrow() {
         // The debugger is usually absent in the test harness; the call must return null then.
