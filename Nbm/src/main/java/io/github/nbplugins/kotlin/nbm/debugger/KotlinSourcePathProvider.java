@@ -21,6 +21,8 @@ package io.github.nbplugins.kotlin.nbm.debugger;
 
 import java.beans.PropertyChangeListener;
 import java.beans.PropertyChangeSupport;
+import java.net.MalformedURLException;
+import java.net.URL;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -32,6 +34,7 @@ import org.netbeans.api.project.ui.OpenProjects;
 import org.netbeans.spi.debugger.ContextProvider;
 import org.netbeans.spi.debugger.jpda.SourcePathProvider;
 import org.openide.filesystems.FileObject;
+import org.openide.filesystems.URLMapper;
 
 /**
  * Resolves Kotlin class paths reported by the JPDA debugger to the Kotlin source files.
@@ -55,6 +58,9 @@ public class KotlinSourcePathProvider extends SourcePathProvider {
     private static final int URL_CACHE_SIZE = 100;
 
     private static final String[] EMPTY = new String[0];
+
+    /** Extension of Java source paths, which belong to the default Java provider. */
+    private static final String JAVA_EXTENSION = ".java";
 
     /** Debugger session context; {@code null} when the provider is created outside a session. */
     private final ContextProvider contextProvider;
@@ -107,9 +113,14 @@ public class KotlinSourcePathProvider extends SourcePathProvider {
      *
      * <p>Successful resolutions are cached, but the cache key contains the session's source
      * roots: when the session switches to another set of roots (for example another checkout of
-     * the same sources), the previously cached urls no longer apply. Misses are not cached at
-     * all: a path may be requested before its project is opened, and the provider is not notified
-     * about project or source changes.</p>
+     * the same sources), the previously cached urls no longer apply. A cached url is also
+     * revalidated against the file system, because a Kotlin file may be renamed or moved while
+     * its class name (and thus its class path) stays the same. Misses are not cached at all: a
+     * path may be requested before its project is opened, and the provider is not notified about
+     * project or source changes.</p>
+     *
+     * <p>Java source paths are rejected immediately: the default Java provider resolves them, and
+     * scanning Kotlin sources for them would read unrelated projects.</p>
      *
      * @param relativePath slash-separated class path reported by the debugger
      * @param global whether the global path should be used (not used; open projects are searched)
@@ -117,20 +128,38 @@ public class KotlinSourcePathProvider extends SourcePathProvider {
      */
     @Override
     public String getURL(String relativePath, boolean global) {
-        if (relativePath == null || relativePath.isEmpty()) {
+        if (relativePath == null || relativePath.isEmpty() || relativePath.endsWith(JAVA_EXTENSION)) {
             return null;
         }
         String[] sessionRoots = sessionSourceRoots();
         String cacheKey = cacheKey(relativePath, sessionRoots);
         String cached = urlCache.get(cacheKey);
         if (cached != null) {
-            return cached;
+            if (isExistingFile(cached)) {
+                return cached;
+            }
+            urlCache.remove(cacheKey);
         }
         String url = resolve(relativePath, sessionRoots);
         if (url != null) {
             urlCache.put(cacheKey, url);
         }
         return url;
+    }
+
+    /**
+     * Tells whether the url still points to an existing file.
+     *
+     * @param url a previously resolved source url
+     * @return {@code true} when the file exists and is valid
+     */
+    private static boolean isExistingFile(String url) {
+        try {
+            FileObject file = URLMapper.findFileObject(new URL(url));
+            return file != null && file.isValid();
+        } catch (MalformedURLException ex) {
+            return false;
+        }
     }
 
     /**
