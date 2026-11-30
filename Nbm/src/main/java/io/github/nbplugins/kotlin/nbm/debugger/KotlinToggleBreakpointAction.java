@@ -16,7 +16,7 @@
  *
  ******************************************************************************
  */
-package org.jetbrains.kotlin.debugger;
+package io.github.nbplugins.kotlin.nbm.debugger;
 
 import java.awt.event.ActionEvent;
 import javax.swing.AbstractAction;
@@ -29,7 +29,7 @@ import org.openide.awt.ActionRegistration;
  *
  * @author Alexander.Baratynski
  */
-@ActionID(id = "org.jetbrains.kotlin.debugger.KotlinToggleBreakpointAction", category = "Debug")
+@ActionID(id = "io.github.nbplugins.kotlin.nbm.debugger.KotlinToggleBreakpointAction", category = "Debug")
 @ActionRegistration(displayName = "KotlinBreakpoint", lazy = false)
 public class KotlinToggleBreakpointAction extends AbstractAction {
 

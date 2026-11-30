@@ -1,6 +1,7 @@
 /**
  * *****************************************************************************
  * Copyright 2000-2016 JetBrains s.r.o.
+ * Copyright 2026 nbplugins contributors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -16,7 +17,7 @@
  *
  ******************************************************************************
  */
-package org.jetbrains.kotlin.debugger;
+package io.github.nbplugins.kotlin.nbm.debugger;
 
 import com.intellij.psi.PsiElement;
 import com.intellij.psi.util.PsiTreeUtil;
@@ -42,7 +43,6 @@ import org.netbeans.api.debugger.jpda.FieldBreakpoint;
 import org.netbeans.api.debugger.jpda.JPDABreakpoint;
 import org.netbeans.api.debugger.jpda.LineBreakpoint;
 import org.netbeans.api.debugger.jpda.MethodBreakpoint;
-import org.netbeans.modules.debugger.jpda.EditorContextBridge;
 import org.netbeans.spi.debugger.jpda.EditorContext;
 import org.openide.filesystems.FileObject;
 import org.openide.filesystems.FileUtil;
@@ -138,12 +138,21 @@ class KotlinDebugUtils {
                 return null;
             }
             KtFile ktFile = KotlinPsiManager.INSTANCE.getParsedFile(fo);
+            if (ktFile == null) {
+                return null;
+            }
             StyledDocument doc = ProjectUtils.getDocumentFromFileObject(fo);
+            if (doc == null) {
+                return null;
+            }
             KtDeclaration declaration = findDeclarationAtLine(ktFile, doc, lineNumber);
             if (declaration == null) {
                 return null;
             }
             name = declaration.getName();
+            if (name == null) {
+                return null;
+            }
             KtClass containingClass = KtPsiUtilKt.containingClass(declaration);
             if (containingClass != null) {
                 FqName fqName = containingClass.getFqName();
@@ -169,10 +178,11 @@ class KotlinDebugUtils {
             FileObject fo = getFileFromUrlString(urlStr);
             if (fo == null) return null;
             KtFile ktFile = KotlinPsiManager.INSTANCE.getParsedFile(fo);
+            if (ktFile == null) return null;
             classFqName = JvmFileClassUtil.getFileClassInfoNoResolve(ktFile).getFacadeClassFqName().toString();
-            if (ktFile == null) return classFqName;
 
             StyledDocument doc = ProjectUtils.getDocumentFromFileObject(fo);
+            if (doc == null) return classFqName;
             int offset = NbDocument.findLineOffset(doc, line - 1);
             PsiElement psi = ktFile.findElementAt(offset);
             if (psi == null) return classFqName;
@@ -207,7 +217,8 @@ class KotlinDebugUtils {
             return null;
         }
 
-        return EditorContextBridge.getContext().annotate(url, line, annotationType, null);
+        EditorContext context = KotlinEditorContextAccess.get();
+        return context == null ? null : context.annotate(url, line, annotationType, null);
     }
 
     static MethodBreakpoint findMethodBreakpoint(DebuggerManager manager, String className, String functionName) {
