@@ -950,6 +950,7 @@ class KotlinAnalysisAPISession private constructor(
                 ?.mapNotNull { entry: org.netbeans.api.java.classpath.ClassPath.Entry ->
                     try { Path.of(entry.url.toURI()) } catch (_: Exception) { null }
                 }
+                ?.distinct()
                 ?: emptyList()
     }
 

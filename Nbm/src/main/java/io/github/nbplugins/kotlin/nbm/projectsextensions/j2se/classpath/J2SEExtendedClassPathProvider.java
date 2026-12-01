@@ -23,9 +23,11 @@ import java.io.File;
 import java.lang.reflect.Method;
 import java.net.URL;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Map;
 import java.util.HashMap;
 import java.util.List;
+import io.github.nbplugins.kotlin.nbm.projectsextensions.ClassPathMerger;
 import org.jetbrains.kotlin.projectsextensions.ClassPathExtender;
 import org.jetbrains.kotlin.projectsextensions.j2se.classpath.BootClassPathImplementation;
 import org.jetbrains.kotlin.projectsextensions.j2se.classpath.SourcePathImplementation;
@@ -293,11 +295,21 @@ public class J2SEExtendedClassPathProvider implements ClassPathProvider, Propert
         return this.getSourcepath(type);
     }
 
+    /**
+     * Returns the SOURCE classpath for a main (0) or test (1) source root.
+     *
+     * Source paths use dedicated cache slots (5 and 6): slots 0/1 are already taken by the
+     * compile classpaths, slots 2-4 by the runtime classpaths, and slot 7 by BOOT. Sharing a
+     * slot with the compile classpath made whichever type was queried first replace the other.
+     *
+     * @param type 0 for main sources, 1 for test sources
+     * @return the source classpath, or null when the project has no such source roots
+     */
     private synchronized ClassPath getSourcepath(int type) {
         if (type < 0 || type > 1) {
             return null;
         }
-        ClassPath cp = cache[type];
+        ClassPath cp = cache[type + 5];
         if (cp == null) {
             switch (type) {
                 case 0:
@@ -309,8 +321,8 @@ public class J2SEExtendedClassPathProvider implements ClassPathProvider, Propert
                     cp = ClassPathFactory.createClassPath(new SourcePathImplementation(this.testSourceRoots, helper, evaluator));
                     break;
             }
+            cache[type + 5] = cp;
         }
-        cache[type] = cp;
         return cp;
     }
 
@@ -367,19 +379,29 @@ public class J2SEExtendedClassPathProvider implements ClassPathProvider, Propert
         });
     }
 
+    /**
+     * Returns the whole-project classpath for {@code type}, main and test sources combined.
+     *
+     * The K2 analysis session takes its source roots from this SOURCE result, so returning
+     * only the main path hides test Kotlin files from analysis (no semantic highlighting and
+     * an empty Navigator). The same merge supplies test-scope dependencies through COMPILE.
+     *
+     * @param type classpath type requested by the Kotlin plugin
+     * @return merged main and test classpath, or the boot classpath for {@link ClassPath#BOOT}
+     */
     @Override
     public ClassPath getProjectSourcesClassPath(String type) {
         if (ClassPath.BOOT.equals(type)) {
             return getBootClassPath();
         }
         if (ClassPath.COMPILE.equals(type)) {
-            return getCompileTimeClasspath(0);
+            return ClassPathMerger.merge(Arrays.asList(getCompileTimeClasspath(0), getCompileTimeClasspath(1)));
         }
         if (ClassPath.SOURCE.equals(type)) {
-            return getSourcepath(0);
+            return ClassPathMerger.merge(Arrays.asList(getSourcepath(0), getSourcepath(1)));
         }
         if (ClassPath.EXECUTE.equals(type)) {
-            return getRunTimeClasspath(0);
+            return ClassPathMerger.merge(Arrays.asList(getRunTimeClasspath(0), getRunTimeClasspath(1)));
         }
         assert false;
         return null;

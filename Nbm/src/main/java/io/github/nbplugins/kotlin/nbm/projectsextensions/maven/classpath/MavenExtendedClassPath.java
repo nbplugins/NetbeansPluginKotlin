@@ -16,6 +16,7 @@
  *******************************************************************************/
 package io.github.nbplugins.kotlin.nbm.projectsextensions.maven.classpath;
 
+import io.github.nbplugins.kotlin.nbm.projectsextensions.ClassPathMerger;
 import io.github.nbplugins.kotlin.nbm.projectsextensions.maven.MavenHelper;
 import java.io.File;
 import java.net.URL;
@@ -26,6 +27,7 @@ import java.util.Set;
 import org.jetbrains.kotlin.projectsextensions.ClassPathExtender;
 import org.netbeans.api.java.classpath.ClassPath;
 import org.netbeans.api.java.platform.JavaPlatform;
+import org.netbeans.api.java.project.JavaProjectConstants;
 import org.netbeans.api.project.Project;
 import org.netbeans.api.project.SourceGroup;
 import org.netbeans.api.project.Sources;
@@ -52,26 +54,39 @@ public class MavenExtendedClassPath implements ClassPathExtender {
         createClasspath();
     }
 
-    private FileObject findSourceRoot() {
+    /**
+     * Returns one representative file per Java source root, main roots first.
+     *
+     * The standard provider API is file-oriented: Maven answers with the main classpath for a
+     * main-root file and with the test classpath for a test-root file. Querying only the first
+     * root therefore loses test sources and test-scope dependencies. When the project exposes
+     * no source groups at all, the project directory is used as the single context, which
+     * keeps the previous behaviour for unusual projects.
+     *
+     * @return source-root files or the project directory
+     */
+    private List<FileObject> findSourceRoots() {
+        List<FileObject> roots = new ArrayList<>();
         Sources sources = project.getLookup().lookup(Sources.class);
         if (sources != null) {
-            for (SourceGroup sg : sources.getSourceGroups("java")) {
+            for (SourceGroup sg : sources.getSourceGroups(JavaProjectConstants.SOURCES_TYPE_JAVA)) {
                 FileObject root = sg.getRootFolder();
-                if (root != null) return root;
+                if (root != null) roots.add(root);
             }
         }
-        return project.getProjectDirectory();
+        if (roots.isEmpty()) roots.add(project.getProjectDirectory());
+        return roots;
     }
 
     private void createClasspath() {
         ClassPathProvider provider = project.getLookup().lookup(ClassPathProvider.class);
         if (provider != null) {
-            FileObject context = findSourceRoot();
-            boot    = provider.findClassPath(context, ClassPath.BOOT);
-            compile = provider.findClassPath(context, ClassPath.COMPILE);
-            source  = provider.findClassPath(context, ClassPath.SOURCE);
+            List<FileObject> roots = findSourceRoots();
+            boot    = provider.findClassPath(roots.get(0), ClassPath.BOOT);
+            compile = ClassPathMerger.merge(findClassPaths(provider, roots, ClassPath.COMPILE));
+            source  = ClassPathMerger.merge(findClassPaths(provider, roots, ClassPath.SOURCE));
             source  = augmentWithKotlinSourceDirs(source);
-            execute = provider.findClassPath(context, ClassPath.EXECUTE);
+            execute = ClassPathMerger.merge(findClassPaths(provider, roots, ClassPath.EXECUTE));
         }
 
         // If the platform's bootstrap libraries are richer, prefer them for boot.
@@ -89,6 +104,23 @@ public class MavenExtendedClassPath implements ClassPathExtender {
         if (compile == null) compile = ClassPath.EMPTY;
         if (source  == null) source  = ClassPath.EMPTY;
         if (execute == null) execute = ClassPath.EMPTY;
+    }
+
+    /**
+     * Queries the provider for one classpath per source root.
+     *
+     * @param provider project classpath provider
+     * @param roots source-root files to query
+     * @param type classpath type ({@link ClassPath#SOURCE}, {@link ClassPath#COMPILE} or
+     *             {@link ClassPath#EXECUTE})
+     * @return one classpath per root; entries may be null when the provider has none
+     */
+    private static List<ClassPath> findClassPaths(ClassPathProvider provider, List<FileObject> roots, String type) {
+        List<ClassPath> classPaths = new ArrayList<>(roots.size());
+        for (FileObject root : roots) {
+            classPaths.add(provider.findClassPath(root, type));
+        }
+        return classPaths;
     }
 
     /**
