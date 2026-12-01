@@ -328,6 +328,9 @@
                 <file name="org.jetbrains.kotlin.projectsextensions.maven.lookup.MavenProjectLookupProviderExtension.instance"/>
             </folder>
             <folder name="Nodes">
+                <!-- Replaced by KotlinProjectNodeFactory so Kotlin-only source roots are not
+                     rendered twice (as Java "Source Packages" and as Kotlin packages). -->
+                <file name="org-netbeans-modules-maven-nodes-SourcesNodeFactory.instance_hidden"/>
                 <file name="io-github-nbplugins-kotlin-nbm-projectsextensions-KotlinProjectNodeFactory.instance">
                     <attr name="instanceCreate" newvalue="io.github.nbplugins.kotlin.nbm.projectsextensions.KotlinProjectNodeFactory"/>
                     <attr name="position" intvalue="105"/>

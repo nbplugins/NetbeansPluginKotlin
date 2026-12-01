@@ -34,19 +34,20 @@ import org.openide.util.ChangeSupport
 import org.openide.util.RequestProcessor
 
 /**
- * Adds dedicated Kotlin main and test package nodes to project types whose standard
- * node factory already renders Java source groups.
+ * Replaces Maven's `SourcesNodeFactory` so Java source groups are rendered together with
+ * dedicated Kotlin main and test package nodes, and folders that are both Maven source
+ * directories and Kotlin roots appear only once.
  */
 class KotlinProjectNodeFactory : NodeFactory {
 
     /**
-     * Creates the Kotlin package-node list for [project].
+     * Creates the source-node list for [project].
      *
      * @param project project being rendered in Project Explorer
-     * @return dynamic list of Kotlin source-root nodes
+     * @return dynamic list of Java and Kotlin source-root nodes
      */
     override fun createNodes(project: Project): NodeList<SourceGroup> =
-        KotlinSourceNodeList(project, includeJavaGroups = false, includeGradleOtherGroups = false, filterJavaKotlinRoots = false)
+        KotlinSourceNodeList(project, includeJavaGroups = true, includeGradleOtherGroups = false)
 }
 
 /** Supplies the missing source nodes for the legacy third-party Gradle integration. */
@@ -59,7 +60,7 @@ class KotlinLegacyGradleProjectNodeFactory : NodeFactory {
      * @return Kotlin package-tree nodes for the project
      */
     override fun createNodes(project: Project): NodeList<SourceGroup> =
-        KotlinSourceNodeList(project, includeJavaGroups = true, includeGradleOtherGroups = false, filterJavaKotlinRoots = true)
+        KotlinSourceNodeList(project, includeJavaGroups = true, includeGradleOtherGroups = false)
 }
 
 /**
@@ -74,7 +75,7 @@ class KotlinGradleProjectNodeFactory : NodeFactory {
      * @return dynamic list of Gradle source-root nodes
      */
     override fun createNodes(project: Project): NodeList<SourceGroup> =
-        KotlinSourceNodeList(project, includeJavaGroups = true, includeGradleOtherGroups = true, filterJavaKotlinRoots = false)
+        KotlinSourceNodeList(project, includeJavaGroups = true, includeGradleOtherGroups = true)
 }
 
 /** Replaces the J2SE Java node factory so broad Ant roots do not duplicate Kotlin folders. */
@@ -87,7 +88,7 @@ class KotlinJ2SEProjectNodeFactory : NodeFactory {
      * @return dynamic list of separated Java and Kotlin source-root nodes
      */
     override fun createNodes(project: Project): NodeList<SourceGroup> =
-        KotlinSourceNodeList(project, includeJavaGroups = true, includeGradleOtherGroups = false, filterJavaKotlinRoots = true)
+        KotlinSourceNodeList(project, includeJavaGroups = true, includeGradleOtherGroups = false)
 }
 
 /**
@@ -99,8 +100,7 @@ class KotlinJ2SEProjectNodeFactory : NodeFactory {
 private class KotlinSourceNodeList(
     private val project: Project,
     private val includeJavaGroups: Boolean,
-    private val includeGradleOtherGroups: Boolean,
-    private val filterJavaKotlinRoots: Boolean
+    private val includeGradleOtherGroups: Boolean
 ) : NodeList<SourceGroup>, ChangeListener {
 
     private val changes = ChangeSupport(this)
@@ -108,24 +108,39 @@ private class KotlinSourceNodeList(
     /**
      * Returns ordered source groups for Project Explorer.
      *
+     * A java group whose root is exactly a Kotlin root is dropped: the Kotlin group renders
+     * that folder under its language label, and the de-duplication below would otherwise keep
+     * the java group (and its "Source Packages" label) instead. A broader java group that
+     * contains Kotlin roots (for example an Ant `src` root) is wrapped so the Kotlin subtrees
+     * are not rendered twice.
+     *
      * @return Java roots when requested, followed by separated Kotlin roots and Gradle auxiliary roots
      */
     override fun keys(): List<SourceGroup> {
         val sources = ProjectUtils.getSources(project)
-        val groups = mutableListOf<SourceGroup>()
-        if (includeJavaGroups) {
-            val kotlinRoots = KotlinProjectSourceGroups.findRoots(project.projectDirectory).map(KotlinProjectSourceRoot::folder)
-            groups += sources.getSourceGroups(JavaProjectConstants.SOURCES_TYPE_JAVA)
-                .map { group -> if (filterJavaKotlinRoots) FilteredSourceGroup(group, kotlinRoots) else group }
-        }
-
         val projectKotlinGroups = sources.getSourceGroups(KotlinProjectSourceGroups.KOTLIN_SOURCE_TYPE) +
             sources.getSourceGroups(KotlinProjectSourceGroups.KOTLIN_TEST_SOURCE_TYPE)
-        val kotlinGroupPaths = projectKotlinGroups.map { it.rootFolder.path }.toSet()
+        val projectKotlinPaths = projectKotlinGroups.map { it.rootFolder.path }.toSet()
         val gradleKotlinGroups = sources.getSourceGroups("kotlin")
-            .filterNot { it.rootFolder.path in kotlinGroupPaths }
-        groups += gradleKotlinGroups.map(::labelKotlinGroup)
-        groups += projectKotlinGroups
+            .filterNot { it.rootFolder.path in projectKotlinPaths }
+        val kotlinGroups = gradleKotlinGroups.map(::labelKotlinGroup) + projectKotlinGroups
+        val kotlinFolders = kotlinGroups.map { it.rootFolder }
+        val kotlinFoldersPaths = kotlinFolders.map { it.path }.toSet()
+
+        val groups = mutableListOf<SourceGroup>()
+        if (includeJavaGroups) {
+            groups += sources.getSourceGroups(JavaProjectConstants.SOURCES_TYPE_JAVA)
+                .filterNot { group -> group.rootFolder.path in kotlinFoldersPaths }
+                .map { group ->
+                    val rootPath = group.rootFolder.path
+                    if (kotlinFolders.any { folder -> folder.path.startsWith("$rootPath/") }) {
+                        FilteredSourceGroup(group, kotlinFolders)
+                    } else {
+                        group
+                    }
+                }
+        }
+        groups += kotlinGroups
 
         if (includeGradleOtherGroups) {
             groups += sources.getSourceGroups(JavaProjectConstants.SOURCES_TYPE_RESOURCES)

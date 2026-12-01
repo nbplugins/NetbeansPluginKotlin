@@ -73,6 +73,130 @@ class KotlinProjectNodeFactoryTest : NbTestCase("KotlinProjectNodeFactoryTest") 
         )
     }
 
+    /**
+     * A java group rooted exactly at a Kotlin root must be dropped, otherwise the same folder
+     * is rendered twice and the java group wins the final de-duplication (wrong label).
+     */
+    fun testJavaFactory_exactKotlinRoot_dropsJavaGroupNotKotlinGroup() {
+        clearWorkDir()
+        val root = FileUtil.toFileObject(workDir)
+        val kotlinMain = FileUtil.createFolder(root, "src/main/kotlin")
+        val kotlinTest = FileUtil.createFolder(root, "src/test/kotlin")
+        val sources = TestSources(
+            mapOf(
+                "java" to arrayOf(
+                    TestSourceGroup(kotlinMain, "Source Packages"),
+                    TestSourceGroup(kotlinTest, "Test Packages")
+                ),
+                KotlinProjectSourceGroups.KOTLIN_SOURCE_TYPE to arrayOf(
+                    TestSourceGroup(kotlinMain, KotlinProjectSourceGroups.KOTLIN_SOURCE_PACKAGES)
+                ),
+                KotlinProjectSourceGroups.KOTLIN_TEST_SOURCE_TYPE to arrayOf(
+                    TestSourceGroup(kotlinTest, KotlinProjectSourceGroups.KOTLIN_TEST_SOURCE_PACKAGES)
+                )
+            )
+        )
+        val project = TestProject(root, sources)
+
+        val groups = KotlinJ2SEProjectNodeFactory().createNodes(project).keys()
+
+        assertEquals(listOf(kotlinMain, kotlinTest), groups.map(SourceGroup::getRootFolder))
+        assertEquals(
+            listOf(
+                KotlinProjectSourceGroups.KOTLIN_SOURCE_PACKAGES,
+                KotlinProjectSourceGroups.KOTLIN_TEST_SOURCE_PACKAGES
+            ),
+            groups.map(SourceGroup::getDisplayName)
+        )
+    }
+
+    /** A broad java root (Ant `src`) stays visible but must not contain the Kotlin subtrees. */
+    fun testJavaFactory_broadRoot_isFilteredToOmitKotlinRoots() {
+        clearWorkDir()
+        val root = FileUtil.toFileObject(workDir)
+        val src = FileUtil.createFolder(root, "src")
+        val javaMain = FileUtil.createFolder(root, "src/main/java")
+        val kotlinMain = FileUtil.createFolder(root, "src/main/kotlin")
+        val kotlinTest = FileUtil.createFolder(root, "src/test/kotlin")
+        val sources = TestSources(
+            mapOf(
+                "java" to arrayOf(TestSourceGroup(src, "Source Packages")),
+                KotlinProjectSourceGroups.KOTLIN_SOURCE_TYPE to arrayOf(
+                    TestSourceGroup(kotlinMain, KotlinProjectSourceGroups.KOTLIN_SOURCE_PACKAGES)
+                ),
+                KotlinProjectSourceGroups.KOTLIN_TEST_SOURCE_TYPE to arrayOf(
+                    TestSourceGroup(kotlinTest, KotlinProjectSourceGroups.KOTLIN_TEST_SOURCE_PACKAGES)
+                )
+            )
+        )
+        val project = TestProject(root, sources)
+
+        val groups = KotlinJ2SEProjectNodeFactory().createNodes(project).keys()
+
+        assertEquals(listOf(src, kotlinMain, kotlinTest), groups.map(SourceGroup::getRootFolder))
+        assertEquals("Source Packages", groups[0].displayName)
+        assertTrue("the broad root must still show java files", groups[0].contains(javaMain))
+        assertFalse("the broad root must not show the Kotlin main tree", groups[0].contains(kotlinMain))
+        assertFalse("the broad root must not show the Kotlin test tree", groups[0].contains(kotlinTest))
+    }
+
+    /** The Maven factory must render java groups itself, leaving unrelated roots untouched. */
+    fun testMavenFactory_unrelatedJavaRoot_keepsSameGroupInstance() {
+        clearWorkDir()
+        val root = FileUtil.toFileObject(workDir)
+        val javaMain = FileUtil.createFolder(root, "src/main/java")
+        val kotlinMain = FileUtil.createFolder(root, "src/main/kotlin")
+        val javaGroup = TestSourceGroup(javaMain, "Source Packages")
+        val sources = TestSources(
+            mapOf(
+                "java" to arrayOf(javaGroup),
+                KotlinProjectSourceGroups.KOTLIN_SOURCE_TYPE to arrayOf(
+                    TestSourceGroup(kotlinMain, KotlinProjectSourceGroups.KOTLIN_SOURCE_PACKAGES)
+                )
+            )
+        )
+        val project = TestProject(root, sources)
+
+        val groups = KotlinProjectNodeFactory().createNodes(project).keys()
+
+        assertEquals(listOf(javaMain, kotlinMain), groups.map(SourceGroup::getRootFolder))
+        assertSame("a java root with no Kotlin overlap must not be wrapped", javaGroup, groups[0])
+    }
+
+    /** With Kotlin as the Maven source directory, only Kotlin groups must remain. */
+    fun testMavenFactory_kotlinSourceDirectories_renderOnlyKotlinGroups() {
+        clearWorkDir()
+        val root = FileUtil.toFileObject(workDir)
+        val kotlinMain = FileUtil.createFolder(root, "src/main/kotlin")
+        val kotlinTest = FileUtil.createFolder(root, "src/test/kotlin")
+        val sources = TestSources(
+            mapOf(
+                "java" to arrayOf(
+                    TestSourceGroup(kotlinMain, "Source Packages"),
+                    TestSourceGroup(kotlinTest, "Test Packages")
+                ),
+                KotlinProjectSourceGroups.KOTLIN_SOURCE_TYPE to arrayOf(
+                    TestSourceGroup(kotlinMain, KotlinProjectSourceGroups.KOTLIN_SOURCE_PACKAGES)
+                ),
+                KotlinProjectSourceGroups.KOTLIN_TEST_SOURCE_TYPE to arrayOf(
+                    TestSourceGroup(kotlinTest, KotlinProjectSourceGroups.KOTLIN_TEST_SOURCE_PACKAGES)
+                )
+            )
+        )
+        val project = TestProject(root, sources)
+
+        val groups = KotlinProjectNodeFactory().createNodes(project).keys()
+
+        assertEquals(listOf(kotlinMain, kotlinTest), groups.map(SourceGroup::getRootFolder))
+        assertEquals(
+            listOf(
+                KotlinProjectSourceGroups.KOTLIN_SOURCE_PACKAGES,
+                KotlinProjectSourceGroups.KOTLIN_TEST_SOURCE_PACKAGES
+            ),
+            groups.map(SourceGroup::getDisplayName)
+        )
+    }
+
     /** Verifies the bare PackageView source root retains the folder context used for diagnostics. */
     fun testPackageViewRoot_exposesDataFolderAndFixedRootActions() {
         clearWorkDir()

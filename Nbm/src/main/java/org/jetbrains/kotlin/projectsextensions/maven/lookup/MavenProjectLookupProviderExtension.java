@@ -17,27 +17,49 @@
  *******************************************************************************/
 package org.jetbrains.kotlin.projectsextensions.maven.lookup;
 
-import org.jetbrains.kotlin.projectsextensions.KotlinPrivilegedTemplates;
+import io.github.nbplugins.kotlin.nbm.projectsextensions.KotlinProjectSources;
+import io.github.nbplugins.kotlin.nbm.projectsextensions.maven.KotlinOtherSourcesExclude;
 import io.github.nbplugins.kotlin.nbm.projectsextensions.maven.MavenProjectOpenedHook;
+import java.util.ArrayList;
+import java.util.List;
+import org.jetbrains.kotlin.projectsextensions.KotlinPrivilegedTemplates;
 import org.netbeans.api.project.Project;
 import org.netbeans.spi.project.LookupProvider;
 import org.openide.util.Lookup;
 import org.openide.util.lookup.Lookups;
 
 /**
+ * Adds the Kotlin-specific services to the lookup of a Maven project.
+ *
+ * The Maven project's lookup is built while the project itself is being loaded, so a failure
+ * here prevents the project from opening at all. Every service added here must therefore be
+ * safe to construct: the optional Maven "other sources" exclusion is created through a proxy
+ * (see {@link KotlinOtherSourcesExclude}) and is simply skipped when unavailable.
  *
  * @author Alexander.Baratynski
  */
 public class MavenProjectLookupProviderExtension implements LookupProvider {
 
+    /**
+     * Creates the additional lookup of a Maven project.
+     *
+     * @param lkp lookup of the project being loaded
+     * @return lookup containing the Kotlin project services, including the other-sources
+     *         exclusion when the Maven SPI is available
+     */
     @Override
     public Lookup createAdditionalLookup(Lookup lkp) {
         Project project = lkp.lookup(Project.class);
-        
-        return Lookups.fixed(new KotlinPrivilegedTemplates(),
-                new MavenProjectOpenedHook(project),
-                new io.github.nbplugins.kotlin.nbm.projectsextensions.KotlinProjectSources(project)
-        );
+
+        List<Object> content = new ArrayList<>(4);
+        content.add(new KotlinPrivilegedTemplates());
+        content.add(new MavenProjectOpenedHook(project));
+        content.add(new KotlinProjectSources(project));
+        Object otherSourcesExclude = KotlinOtherSourcesExclude.create(project);
+        if (otherSourcesExclude != null) {
+            content.add(otherSourcesExclude);
+        }
+        return Lookups.fixed(content.toArray());
     }
 
 }
