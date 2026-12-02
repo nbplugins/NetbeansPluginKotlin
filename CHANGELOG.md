@@ -1,4 +1,4 @@
-# 0.12
+# 0.12.9 (2026-12-02)
 
 - Fixed Kotlin files in the test source root (`src/test/kotlin`) of Maven and Ant projects getting no semantic highlighting and an empty Navigator panel, and test-scope libraries missing from their analysis.
 - Fixed Kotlin files in Maven projects being shown twice in the Projects window when `src/main/kotlin` and `src/test/kotlin` are the build's source directories: they now appear only under **Kotlin Source Packages** and **Kotlin Test Packages**, not under **Source Packages**, **Test Packages**, or **Other Sources**.
