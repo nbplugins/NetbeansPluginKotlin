@@ -32,6 +32,7 @@ import org.jetbrains.kotlin.builder.KotlinPsiManager;
 import org.jetbrains.kotlin.fileClasses.JvmFileClassUtil;
 import org.jetbrains.kotlin.name.FqName;
 import org.jetbrains.kotlin.psi.KtClass;
+import org.jetbrains.kotlin.psi.KtClassOrObject;
 import org.jetbrains.kotlin.psi.KtDeclaration;
 import org.jetbrains.kotlin.psi.KtFile;
 import org.jetbrains.kotlin.psi.KtFunction;
@@ -172,35 +173,77 @@ class KotlinDebugUtils {
         return new Pair<>(classFqName, name);
     }
 
-    static String getClassFqName(String urlStr, int line) {
-        String classFqName = null;
+    /** Suffix appended to a breakpoint class name; matches all classes generated in that class. */
+    private static final String NESTED_CLASS_SUFFIX = "$*";
+
+    /**
+     * Computes the class name pattern a Kotlin line breakpoint at {@code line} is submitted to.
+     *
+     * <p>The name ends with {@code $*}, a JDI suffix filter: it matches the outermost top-level
+     * class of the line and every class the Kotlin compiler generates inside it (nested classes,
+     * companion objects, anonymous objects and non-inline lambdas). Inline lambdas compile into
+     * the top-level class itself, so the exact class name is submitted as well by
+     * {@link KotlinBreakpointsClassFilter}.</p>
+     *
+     * @param urlStr url of the Kotlin file
+     * @param line one-based line number of the breakpoint
+     * @return the class name pattern, or {@code null} when the file is unknown or cannot be parsed
+     */
+    static String getPreferredClassName(String urlStr, int line) {
         try {
             FileObject fo = getFileFromUrlString(urlStr);
-            if (fo == null) return null;
-            KtFile ktFile = KotlinPsiManager.INSTANCE.getParsedFile(fo);
-            if (ktFile == null) return null;
-            classFqName = JvmFileClassUtil.getFileClassInfoNoResolve(ktFile).getFacadeClassFqName().toString();
-
-            StyledDocument doc = ProjectUtils.getDocumentFromFileObject(fo);
-            if (doc == null) return classFqName;
-            int offset = NbDocument.findLineOffset(doc, line - 1);
-            PsiElement psi = ktFile.findElementAt(offset);
-            if (psi == null) return classFqName;
-            KtDeclaration declaration = PsiTreeUtil.getNonStrictParentOfType(psi, KtDeclaration.class);
-            if (declaration == null) return classFqName;
-
-            KtClass containingClass = KtPsiUtilKt.containingClass(declaration);
-            if (containingClass != null) {
-                FqName fqName = containingClass.getFqName();
-                if (fqName != null) {
-                    classFqName = fqName.asString();
-                }
+            if (fo == null) {
+                return null;
             }
-        } catch (IOException ex) {
+            KtFile ktFile = KotlinPsiManager.INSTANCE.getParsedFile(fo);
+            if (ktFile == null) {
+                return null;
+            }
+            StyledDocument doc = ProjectUtils.getDocumentFromFileObject(fo);
+            if (doc == null) {
+                return getPreferredClassName(ktFile, -1);
+            }
+            return getPreferredClassName(ktFile, NbDocument.findLineOffset(doc, line - 1));
+        } catch (IOException | RuntimeException ex) {
             Exceptions.printStackTrace(ex);
+            return null;
         }
+    }
 
-        return classFqName;
+    /**
+     * Computes the class name pattern for the declaration covering {@code offset}.
+     *
+     * <p>The top-level class or object whose text range contains the offset determines the
+     * pattern; code of top-level functions and properties, as well as of a file without any
+     * top-level class, belongs to the file class returned by
+     * {@link JvmFileClassUtil#getFileClassInfoNoResolve(KtFile)}. That file class is used for
+     * multi-file Kotlin classes too, where the top-level code compiles into a part class and the
+     * facade has another name.</p>
+     *
+     * @param ktFile parsed Kotlin file
+     * @param offset offset in the file, or a negative value when the line offset is unknown
+     * @return the outermost class (or file class) name followed by {@code $*}, or {@code null}
+     *         when the file class name cannot be computed
+     */
+    static String getPreferredClassName(KtFile ktFile, int offset) {
+        String fileClassName;
+        try {
+            fileClassName = JvmFileClassUtil.getFileClassInfoNoResolve(ktFile)
+                    .getFileClassFqName().asString();
+        } catch (RuntimeException ex) {
+            return null;
+        }
+        for (KtDeclaration declaration : ktFile.getDeclarations()) {
+            if (!(declaration instanceof KtClassOrObject)
+                    || !declaration.getTextRange().contains(offset)) {
+                continue;
+            }
+            FqName fqName = ((KtClassOrObject) declaration).getFqName();
+            if (fqName != null) {
+                return fqName.asString() + NESTED_CLASS_SUFFIX;
+            }
+        }
+        return fileClassName + NESTED_CLASS_SUFFIX;
     }
 
     static Object annotate(JPDABreakpoint b, String url, int line) {

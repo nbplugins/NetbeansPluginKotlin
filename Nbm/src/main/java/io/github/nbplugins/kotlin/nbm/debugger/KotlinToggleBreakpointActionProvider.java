@@ -191,7 +191,7 @@ public class KotlinToggleBreakpointActionProvider extends ActionsProviderSupport
                 return;
             }
             breakpoint = LineBreakpoint.create(urlStr, lineNumber);
-            String className = KotlinDebugUtils.getClassFqName(urlStr, lineNumber);
+            String className = KotlinDebugUtils.getPreferredClassName(urlStr, lineNumber);
             if (className == null) {
                 className = "";
             }
