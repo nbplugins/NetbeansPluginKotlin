@@ -1,3 +1,5 @@
+# 0.12
+
 - Fixed Kotlin files in the test source root (`src/test/kotlin`) of Maven and Ant projects getting no semantic highlighting and an empty Navigator panel, and test-scope libraries missing from their analysis.
 - Fixed Kotlin files in Maven projects being shown twice in the Projects window when `src/main/kotlin` and `src/test/kotlin` are the build's source directories: they now appear only under **Kotlin Source Packages** and **Kotlin Test Packages**, not under **Source Packages**, **Test Packages**, or **Other Sources**.
 - Added Kotlin debugging: clicking the editor gutter of a Kotlin file (or pressing Ctrl+F8) sets and removes breakpoints, and the debugger now finds the Kotlin source of a stack frame, so debugging stops at the right line, opens the `.kt` file and steps through Kotlin code. Breakpoints inside lambdas — including coroutine test bodies such as `runTest { … }` — and inside nested classes, companion objects, top-level functions and top-level objects now stop as well.
