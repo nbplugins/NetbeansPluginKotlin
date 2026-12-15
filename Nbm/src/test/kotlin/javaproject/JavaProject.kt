@@ -19,6 +19,7 @@ package javaproject
 
 import javaproject.mockservices.MockActiveDocumentProvider
 import javaproject.mockservices.MockEditorMimeTypesImpl
+import javaproject.mockservices.MockFileOwnerQueryImplementation
 import javaproject.mockservices.MockKotlinParserFactory
 import javaproject.mockservices.MockOpenProjectsTrampoline
 import javaproject.mockservices.TestEnvironmentFactory
@@ -50,7 +51,8 @@ object JavaProject : NbTestCase("Java project") {
             MockOpenProjectsTrampoline::class.java,
             JavaPlatformManager::class.java,
             JavacParserFactory::class.java,
-            MockEditorMimeTypesImpl::class.java)
+            MockEditorMimeTypesImpl::class.java,
+            MockFileOwnerQueryImplementation::class.java)
 
     /** Whether [MOCK_SERVICES] were registered at least once by [ensureMockServices]. */
     private var mockServicesRegistered = false
@@ -60,6 +62,7 @@ object JavaProject : NbTestCase("Java project") {
     init {
         ensureMockServices()
         javaProject = createJavaProject()
+        MockFileOwnerQueryImplementation.project = javaProject
         OpenProjects.getDefault().open(arrayOf<Project>(javaProject), false)
     }
 
