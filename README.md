@@ -39,3 +39,13 @@ See **[docs/installation.md](docs/installation.md)** for the full installation g
 11. Ant, Maven and Gradle support
 12. Navigation by Kotlin class name
 13. Debugging support
+
+## License
+
+Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE) and
+[NOTICE](NOTICE) for the full license text and attribution notices.
+
+This is an unofficial community fork and is not affiliated with or endorsed by
+JetBrains s.r.o., the Kotlin Foundation, or the Apache Software Foundation.
+"Kotlin", "IntelliJ IDEA", "JetBrains" and "Apache NetBeans" are trademarks of
+their respective owners.

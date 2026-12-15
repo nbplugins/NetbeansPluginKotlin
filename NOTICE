@@ -1,0 +1,29 @@
+Kotlin plugin for NetBeans
+Copyright 2000-2017 JetBrains s.r.o.
+Copyright 2026 nbplugins contributors
+
+This product is an unofficial community fork of the Kotlin plugin for NetBeans,
+originally developed by JetBrains s.r.o. and distributed under the Apache
+License, Version 2.0 (https://github.com/JetBrains/kotlin-netbeans).
+
+Modifications made by nbplugins contributors are licensed under the Apache
+License, Version 2.0. The modified files are distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+
+This product includes code derived from IntelliJ IDEA Community Edition:
+This software includes code from IntelliJ IDEA Community Edition
+Copyright (C) JetBrains s.r.o.
+https://www.jetbrains.com/idea/
+
+This product includes code derived from the Kotlin Compiler distribution:
+Kotlin Compiler
+Copyright 2010-2024 JetBrains s.r.o and respective authors and developers
+
+The distribution includes additional third-party components that are licensed
+under their respective licenses. Their license texts and notices are provided
+by their respective copyright holders.
+
+"Kotlin", "IntelliJ IDEA", "JetBrains" and "Apache NetBeans" are trademarks or
+registered trademarks of their respective owners. This project is not affiliated
+with or endorsed by JetBrains s.r.o., the Kotlin Foundation, or the Apache
+Software Foundation.
