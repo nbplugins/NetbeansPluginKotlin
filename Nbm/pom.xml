@@ -11,21 +11,15 @@
   <artifactId>netbeans-plugin-kotlin-nbm</artifactId>
   <packaging>nbm</packaging>
   <name>Netbeans Plugin Kotlin Nbm</name>
-  <description url="https://kotlinlang.org/">Kotlin language support</description>
-  <organization>
-    <name>JetBrains</name>
-    <url>https://www.jetbrains.com/</url>
-  </organization>
-  <developers>
-    <developer>
-      <name>Mikhail Glukhikh</name>
-      <email>mikhail.glukhikh [at] jetbrains.com</email>
-    </developer>
-    <developer>
-      <name>Alexander Baratynskiy</name>
-      <email>alexander.baratynskiy [at] jetbrains.com</email>
-    </developer>
-  </developers>
+  <description url="https://github.com/nbplugins/NetbeansPluginKotlin">Kotlin language support for Apache NetBeans IDE</description>
+  <!-- Explicit URL/SCM: Maven appends the child artifactId to inherited URLs, which would
+       produce invalid repository links in the published POM. -->
+  <url>https://github.com/nbplugins/NetbeansPluginKotlin</url>
+  <scm>
+    <url>https://github.com/nbplugins/NetbeansPluginKotlin</url>
+    <connection>scm:git:git://github.com/nbplugins/NetbeansPluginKotlin.git</connection>
+    <developerConnection>scm:git:ssh://git@github.com/nbplugins/NetbeansPluginKotlin.git</developerConnection>
+  </scm>
   <build>
     <plugins>
       <plugin>
@@ -699,4 +693,116 @@
       <scope>test</scope>
     </dependency>
   </dependencies>
+  <profiles>
+    <profile>
+      <id>release</id>
+      <build>
+        <plugins>
+          <!-- Publish only the .nbm with a self-contained POM: the plugin bundles all
+               its dependencies, while the build POM references sibling modules and
+               JetBrains artifacts that are not available in Maven Central. -->
+          <plugin>
+            <groupId>org.codehaus.mojo</groupId>
+            <artifactId>flatten-maven-plugin</artifactId>
+            <configuration>
+              <flattenMode>oss</flattenMode>
+              <pomElements>
+                <parent>remove</parent>
+                <dependencies>remove</dependencies>
+                <dependencyManagement>remove</dependencyManagement>
+                <repositories>remove</repositories>
+                <pluginRepositories>remove</pluginRepositories>
+                <properties>remove</properties>
+                <build>remove</build>
+                <organization>expand</organization>
+              </pomElements>
+            </configuration>
+            <executions>
+              <execution>
+                <id>flatten</id>
+                <phase>process-resources</phase>
+                <goals><goal>flatten</goal></goals>
+              </execution>
+              <execution>
+                <id>flatten-clean</id>
+                <phase>clean</phase>
+                <goals><goal>clean</goal></goals>
+              </execution>
+            </executions>
+          </plugin>
+          <!-- Register src/main/kotlin as a source root so the sources JAR contains
+               Kotlin sources as well as Java ones. -->
+          <plugin>
+            <groupId>org.codehaus.mojo</groupId>
+            <artifactId>build-helper-maven-plugin</artifactId>
+            <executions>
+              <execution>
+                <id>add-kotlin-sources</id>
+                <phase>generate-sources</phase>
+                <goals><goal>add-source</goal></goals>
+                <configuration>
+                  <sources>
+                    <source>src/main/kotlin</source>
+                  </sources>
+                </configuration>
+              </execution>
+            </executions>
+          </plugin>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-source-plugin</artifactId>
+            <configuration>
+              <includes>
+                <include>**/*.java</include>
+                <include>**/*.kt</include>
+              </includes>
+            </configuration>
+            <executions>
+              <execution>
+                <id>attach-sources</id>
+                <phase>package</phase>
+                <goals><goal>jar-no-fork</goal></goals>
+              </execution>
+            </executions>
+          </plugin>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-javadoc-plugin</artifactId>
+            <configuration>
+              <doclint>none</doclint>
+              <failOnError>false</failOnError>
+              <quiet>true</quiet>
+            </configuration>
+            <executions>
+              <execution>
+                <id>javadoc-jar</id>
+                <phase>package</phase>
+                <goals><goal>jar</goal></goals>
+              </execution>
+            </executions>
+          </plugin>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-gpg-plugin</artifactId>
+            <executions>
+              <execution>
+                <id>sign-artifacts</id>
+                <phase>verify</phase>
+                <goals><goal>sign</goal></goals>
+              </execution>
+            </executions>
+          </plugin>
+          <plugin>
+            <groupId>org.sonatype.central</groupId>
+            <artifactId>central-publishing-maven-plugin</artifactId>
+            <extensions>true</extensions>
+            <configuration>
+              <publishingServerId>central</publishingServerId>
+              <autoPublish>true</autoPublish>
+            </configuration>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+  </profiles>
 </project>
