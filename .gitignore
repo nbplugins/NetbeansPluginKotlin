@@ -32,3 +32,6 @@ test-output.txt
 
 # Generated module target/ dirs
 **/target/
+
+# flatten-maven-plugin output (release profile)
+.flattened-pom.xml

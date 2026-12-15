@@ -109,18 +109,40 @@ jobs:
           java-version: ${{ env.JAVA_VERSION }}
           distribution: ${{ env.JAVA_DISTRIBUTION }}
           cache: maven
+          server-id: central
+          server-username: MAVEN_USERNAME
+          server-password: MAVEN_PASSWORD
+          gpg-private-key: ${{ secrets.MAVEN_GPG_KEY }}
+          gpg-passphrase: MAVEN_GPG_PASSPHRASE
       - name: Set version
         run: mvn versions:set -DnewVersion=${{ needs.calc_ver.outputs.project_ver }} --batch-mode
       - name: Build and test
-        run: mvn package --batch-mode
-      # Maven Central deploy — disabled pending license research (Apache-2.0 / JetBrains / IntelliJ Community)
-      # - name: Deploy to Maven Central (release only)
-      #   if: needs.calc_ver.outputs.release_flag == 'ON' && github.repository == 'nbplugins/NetbeansPluginKotlin'
-      #   run: mvn deploy -P release -DskipTests --batch-mode
-      #   env:
-      #     MAVEN_USERNAME: ${{ secrets.CENTRAL_TOKEN_USERNAME }}
-      #     MAVEN_PASSWORD: ${{ secrets.CENTRAL_TOKEN_PASSWORD }}
-      #     MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
+        run: mvn install --batch-mode
+      - name: Deploy to Maven Central (release only)
+        if: needs.calc_ver.outputs.release_flag == 'ON' && github.repository == 'nbplugins/NetbeansPluginKotlin'
+        run: |
+          VERSION="${{ needs.calc_ver.outputs.project_ver }}"
+          STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
+            "https://repo1.maven.org/maven2/io/github/nbplugins/netbeans-plugin-kotlin-nbm/$VERSION/netbeans-plugin-kotlin-nbm-$VERSION.pom")
+          if [[ "$STATUS" == "200" ]]; then
+            echo "Version $VERSION already published to Maven Central, skipping."
+          else
+            if ! mvn deploy -P release -pl Nbm -DskipTests --batch-mode; then
+              echo "::group::Maven Central bundle diagnostics"
+              echo "--- target/central-staging ---"
+              find Nbm/target/central-staging -printf '%y %s %P\n' 2>/dev/null | sort -k3
+              echo "--- central-bundle.zip ---"
+              unzip -l Nbm/target/central-publishing/central-bundle.zip 2>/dev/null || true
+              echo "--- target/*.asc, *.nbm, *.jar ---"
+              ls -la Nbm/target/*.asc Nbm/target/*.nbm Nbm/target/*.jar 2>/dev/null || true
+              echo "::endgroup::"
+              exit 1
+            fi
+          fi
+        env:
+          MAVEN_USERNAME: ${{ secrets.CENTRAL_TOKEN_USERNAME }}
+          MAVEN_PASSWORD: ${{ secrets.CENTRAL_TOKEN_PASSWORD }}
+          MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
       - name: Upload artifact and release asset
         uses: nanoufo/action-upload-artifacts-and-release-assets@v2
         with:
