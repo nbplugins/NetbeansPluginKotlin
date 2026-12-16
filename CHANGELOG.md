@@ -1,3 +1,5 @@
+- Added the full Apache 2.0 license text and attribution notices to the plugin distribution and project metadata.
+
 # 0.12.9 (2026-12-02)
 
 - Fixed Kotlin files in the test source root (`src/test/kotlin`) of Maven and Ant projects getting no semantic highlighting and an empty Navigator panel, and test-scope libraries missing from their analysis.

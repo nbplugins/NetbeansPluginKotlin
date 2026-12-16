@@ -21,6 +21,19 @@
     <developerConnection>scm:git:ssh://git@github.com/nbplugins/NetbeansPluginKotlin.git</developerConnection>
   </scm>
   <build>
+    <resources>
+      <resource>
+        <directory>src/main/resources</directory>
+      </resource>
+      <resource>
+        <directory>${project.basedir}/..</directory>
+        <targetPath>META-INF</targetPath>
+        <includes>
+          <include>LICENSE</include>
+          <include>NOTICE</include>
+        </includes>
+      </resource>
+    </resources>
     <plugins>
       <plugin>
         <groupId>org.jetbrains.kotlin</groupId>
@@ -66,7 +79,7 @@
         <extensions>true</extensions>
         <configuration>
           <codeNameBase>io.github.nbplugins.kotlin</codeNameBase>
-          <licenseFile>../license.txt</licenseFile>
+          <licenseFile>../LICENSE</licenseFile>
           <licenseName>Apache License, Version 2.0</licenseName>
           <verifyRuntime>warn</verifyRuntime>
         </configuration>
