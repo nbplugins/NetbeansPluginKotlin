@@ -1,4 +1,4 @@
-# 0.12
+# 0.12.15 (2026-12-16)
 
 - Added the full Apache 2.0 license text and attribution notices to the plugin distribution and project metadata.
 
