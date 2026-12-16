@@ -1,5 +1,5 @@
 #!/bin/bash
-set -e
+set -euo pipefail
 
 CHANGELOG=CHANGELOG.md
 RELEASE_NOTES=RELNOTES.md
@@ -7,15 +7,25 @@ RELEASE_NOTES=RELNOTES.md
 git fetch --prune --tags
 
 # MAJOR.MINOR from pom.xml
-POM_VERSION=$(mvn help:evaluate -Dexpression=project.version -q -DforceStdout | sed 's/-.*//')
+# Read the root POM only: this avoids resolving module build extensions (e.g. nbm-maven-plugin)
+# and makes a broken/unreachable child module unable to mask the project version.
+if ! POM_VERSION=$(mvn -N help:evaluate -Dexpression=project.version -q -DforceStdout --batch-mode -Dstyle.color=never | tail -n 1); then
+  echo "::error::mvn help:evaluate failed; check the POM files" >&2
+  exit 1
+fi
+if [[ ! "$POM_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-SNAPSHOT)?$ ]]; then
+  echo "::error::Unexpected project version: '$POM_VERSION'" >&2
+  exit 1
+fi
+POM_VERSION="${POM_VERSION%-SNAPSHOT}"
 MM=$(echo "$POM_VERSION" | cut -d. -f1-2)
 MM_ESCAPED="${MM//./\\.}"
 
 # Last base tag (2 components) for current MM
-BASE_TAG=$(git tag | grep -E "^${MM_ESCAPED}$" | sort -V | tail -1)
+BASE_TAG=$(git tag | grep -E "^${MM_ESCAPED}$" | sort -V | tail -1 || true)
 
 # Last release tag (3 components) for current MM
-RELEASE_TAG=$(git tag | grep -E "^${MM_ESCAPED}\.[0-9]+$" | sort -V | tail -1)
+RELEASE_TAG=$(git tag | grep -E "^${MM_ESCAPED}\.[0-9]+$" | sort -V | tail -1 || true)
 
 echo "POM MM=$MM  BASE_TAG=$BASE_TAG  RELEASE_TAG=$RELEASE_TAG"
 
