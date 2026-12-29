@@ -1284,7 +1284,9 @@ private fun scanSourceFiles(sourceRoots: List<Path>): List<SourceLightVirtualFil
                 }
                 runCatching {
                     val content = Files.readString(file)
-                    result += SourceLightVirtualFile(name, fileType, content, file.toString())
+                    // Forward slashes on every OS, as in FileObject.path, which callers look files up by.
+                    val path = file.toString().replace(File.separatorChar, '/')
+                    result += SourceLightVirtualFile(name, fileType, content, path)
                 }.onFailure { ex ->
                     KotlinLogger.INSTANCE.logWarning(
                         "KotlinAnalysisAPISession: failed to read source file $file: $ex"

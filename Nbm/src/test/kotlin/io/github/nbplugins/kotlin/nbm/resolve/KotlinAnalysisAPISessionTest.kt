@@ -569,4 +569,11 @@ class KotlinAnalysisAPISessionTest : KotlinTestCase("K2 Analysis API session", "
         assertNull(KotlinAnalysisAPISession.forProject(before.session.project))
         assertNotSame(before, KotlinAnalysisAPISession.getSession(project))
     }
+
+    /** Session paths must have the [org.openide.filesystems.FileObject.getPath] form on every OS. */
+    fun testSessionPathsMatchFileObjectPaths() {
+        val paths = KotlinAnalysisAPISession.getSession(project).fileMap.keys
+        assertFalse(paths.isEmpty())
+        paths.forEach { assertEquals(FileUtil.toFileObject(File(it)).path, it) }
+    }
 }
