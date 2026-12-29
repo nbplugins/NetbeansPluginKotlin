@@ -32,6 +32,8 @@ import org.openide.loaders.DataObject
 import utils.KotlinTestCase
 import java.io.File
 import java.nio.file.Files
+import javax.swing.event.DocumentEvent
+import javax.swing.event.DocumentListener
 
 /**
  * Unit tests for [KotlinAnalysisAPISession].
@@ -575,5 +577,45 @@ class KotlinAnalysisAPISessionTest : KotlinTestCase("K2 Analysis API session", "
         val paths = KotlinAnalysisAPISession.getSession(project).fileMap.keys
         assertFalse(paths.isEmpty())
         paths.forEach { assertEquals(FileUtil.toFileObject(File(it)).path, it) }
+    }
+
+    /**
+     * Rebuilding a session must not wait for a document lock: the editor holds it while its
+     * lexer asks for the session, which would deadlock.
+     */
+    fun testRebuildDoesNotWaitForDocumentLock() {
+        val path = KotlinAnalysisAPISession.getSession(project).fileMap.keys
+            .first { it.endsWith("checkTypeMismatch.kt") }
+        val dataObject = DataObject.find(FileUtil.toFileObject(File(path)))
+        val document = dataObject.lookup.lookup(EditorCookie::class.java).openDocument()
+        val marker = "// unsaved marker\n"
+        document.insertString(0, marker, null)
+        try {
+            KotlinAnalysisAPISession.invalidate(project)
+            val rebuild = Thread { KotlinAnalysisAPISession.getSession(project) }
+            var finished = false
+            // A document notifies its listeners while holding its write lock.
+            val listener = object : DocumentListener {
+                override fun insertUpdate(e: DocumentEvent) {
+                    rebuild.start()
+                    rebuild.join(60_000)
+                    finished = !rebuild.isAlive
+                }
+                override fun removeUpdate(e: DocumentEvent) {}
+                override fun changedUpdate(e: DocumentEvent) {}
+            }
+            document.addDocumentListener(listener)
+            try {
+                document.insertString(0, " ", null)
+            } finally {
+                document.removeDocumentListener(listener)
+                document.remove(0, 1)
+            }
+            rebuild.join()
+            assertTrue("session rebuild waited for the document write lock", finished)
+        } finally {
+            document.remove(0, marker.length)
+            dataObject.isModified = false
+        }
     }
 }

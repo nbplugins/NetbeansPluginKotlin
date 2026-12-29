@@ -1113,9 +1113,11 @@ class KotlinAnalysisAPISession private constructor(
             if (path !in fileMap) return@forEach
             val document = dataObject.lookup.lookup(org.openide.cookies.EditorCookie::class.java)
                 ?.document ?: return@forEach
-            var text = ""
-            document.render { text = document.getText(0, document.length) }
-            updateFileContent(path, text)
+            // Deliberately without Document.render: the caller holds the session-cache monitor,
+            // and the editor asks for it while holding the document lock. A read torn by a
+            // concurrent edit fails or is replaced when that file is parsed again.
+            runCatching { document.getText(0, document.length) }
+                .onSuccess { updateFileContent(path, it) }
         }
     }
 
