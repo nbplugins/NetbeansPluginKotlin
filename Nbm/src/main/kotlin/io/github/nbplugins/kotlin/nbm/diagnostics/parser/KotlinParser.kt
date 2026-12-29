@@ -102,7 +102,8 @@ class KotlinParser : Parser() {
             // Keep the session's LVF-backed KtFile PSI in sync with the current editor snapshot.
             if (fo != null) {
                 val tSession = System.nanoTime()
-                KotlinAnalysisAPISession.getSession(project).updateFileContent(fo.path, snapshotText)
+                KotlinAnalysisAPISession.getSessionContaining(project, fo.path)
+                    .updateFileContent(fo.path, snapshotText)
                 KotlinLogger.INSTANCE.logInfo(
                     "[PERF] KotlinParser.parse: getSession+updateFileContent=${(System.nanoTime() - tSession) / 1_000_000}ms for ${fo.path}"
                 )

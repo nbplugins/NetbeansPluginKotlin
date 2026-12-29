@@ -81,7 +81,8 @@ private class SourceLightVirtualFile(
 class KotlinAnalysisAPISession private constructor(
     moduleName: String,
     binaryJars: List<Path>,
-    sourceRoots: List<Path>
+    sourceRoots: List<Path>,
+    onSourceRootsKnown: (Set<Path>) -> Unit = {},
 ) {
     /**
      * Secondary constructor that derives [moduleName], [binaryJars], and [sourceRoots]
@@ -89,13 +90,21 @@ class KotlinAnalysisAPISession private constructor(
      *
      * @param nbProject the NetBeans project this session analyses
      */
-    private constructor(nbProject: NBProject, buildScoped: Boolean = false) : this(
+    private constructor(
+        nbProject: NBProject,
+        buildScoped: Boolean,
+        onSourceRootsKnown: (Set<Path>) -> Unit,
+    ) : this(
         moduleName = nbProject.projectDirectory.name,
         // Preserve the owner's normal dependency classpath. Passing build-wide roots here would
         // classify sibling compiled output as a second copy of the same source declarations.
         binaryJars = collectBinaryJars(nbProject, collectSourceRoots(nbProject)),
         sourceRoots = if (buildScoped) collectBuildSourceRoots(nbProject) else collectSourceRoots(nbProject),
+        onSourceRootsKnown = onSourceRootsKnown,
     )
+
+    /** All directories this session read sources from, sibling Gradle modules included. */
+    private val watchedRoots: Set<Path>
 
     /**
      * The underlying K2 standalone analysis session.
@@ -154,6 +163,11 @@ class KotlinAnalysisAPISession private constructor(
         KotlinLogger.INSTANCE.logInfo(
             "KotlinAnalysisAPISession '$moduleName': sibling Kotlin source roots (${siblingSourceRoots.size}) = $siblingSourceRoots"
         )
+
+        // Reported before scanning, so that a file appearing during the (slow) session build
+        // still invalidates the session.
+        watchedRoots = (sourceRoots + siblingSourceRoots).toSet()
+        onSourceRootsKnown(watchedRoots)
 
         // Scan source roots and create in-memory LVFs so that updateFileContent() can keep
         // the session's KtFile PSI in sync with live editor snapshots without rebuilding.
@@ -364,6 +378,8 @@ class KotlinAnalysisAPISession private constructor(
     companion object {
         private val cache = hashMapOf<NBProject, KotlinAnalysisAPISession>()
         private val buildScopedCache = hashMapOf<NBProject, KotlinAnalysisAPISession>()
+
+        private val watchers = hashMapOf<Pair<NBProject, Boolean>, SourceRootsWatcher>()
 
         /** Secondary index by the underlying IntelliJ [com.intellij.openapi.project.Project] — see [forProject]. */
         private val byProject = hashMapOf<com.intellij.openapi.project.Project, KotlinAnalysisAPISession>()
@@ -729,7 +745,27 @@ class KotlinAnalysisAPISession private constructor(
          */
         @Synchronized
         fun getSession(nbProject: NBProject): KotlinAnalysisAPISession =
-            cache.getOrPut(nbProject) { KotlinAnalysisAPISession(nbProject) }
+            cache.getOrPut(nbProject) { createSession(nbProject, buildScoped = false) }
+
+        /**
+         * Returns the session of [nbProject] for parsing the file at [path], rebuilding it first
+         * when the file lies under its source roots but appeared after it was built.
+         *
+         * File events of external changes can arrive late, so the parser cannot rely on
+         * [SourceRootsWatcher] alone.
+         *
+         * @param nbProject the project that owns the file
+         * @param path absolute path of the file about to be analysed
+         * @return the session, containing [path] if it is a readable source of the project
+         */
+        @Synchronized
+        fun getSessionContaining(nbProject: NBProject, path: String): KotlinAnalysisAPISession {
+            val current = getSession(nbProject)
+            if (!current.isMissingSourceFile(path)) return current
+            KotlinLogger.INSTANCE.logInfo("KotlinAnalysisAPISession: $path is new, rebuilding the session")
+            invalidate(nbProject)
+            return getSession(nbProject)
+        }
 
         /**
          * Returns the K2 session containing the owner and writable Kotlin sources from its related
@@ -741,7 +777,36 @@ class KotlinAnalysisAPISession private constructor(
          */
         @Synchronized
         fun getBuildScopedSession(nbProject: NBProject): KotlinAnalysisAPISession =
-            buildScopedCache.getOrPut(nbProject) { KotlinAnalysisAPISession(nbProject, buildScoped = true) }
+            buildScopedCache.getOrPut(nbProject) { createSession(nbProject, buildScoped = true) }
+
+        /** Builds a project session and keeps a [SourceRootsWatcher] on its source roots. */
+        private fun createSession(nbProject: NBProject, buildScoped: Boolean): KotlinAnalysisAPISession =
+            KotlinAnalysisAPISession(nbProject, buildScoped) { roots ->
+                watch(nbProject, buildScoped, roots)
+            }
+
+        /**
+         * Watches [roots] for [nbProject]. The watcher outlives invalidations and is replaced only
+         * when the set of roots changes.
+         */
+        private fun watch(nbProject: NBProject, buildScoped: Boolean, roots: Set<Path>) {
+            val key = nbProject to buildScoped
+            if (watchers[key]?.roots == roots) return
+            watchers.remove(key)?.stop()
+            watchers[key] = SourceRootsWatcher(roots) { onSourcesChanged(nbProject) }.also { it.start() }
+        }
+
+        /**
+         * Invalidates the sessions of [nbProject] after a source change on disk.
+         *
+         * Skipped while a session has frozen content: the Java-to-Kotlin conversion writes files
+         * itself and invalidates the session when it is done.
+         */
+        @Synchronized
+        private fun onSourcesChanged(nbProject: NBProject) {
+            if (cache[nbProject]?.hasFrozenContent == true) return
+            invalidate(nbProject)
+        }
 
         /**
          * Removes all cached sessions from the cache.
@@ -754,6 +819,8 @@ class KotlinAnalysisAPISession private constructor(
             cache.clear()
             buildScopedCache.clear()
             byProject.clear()
+            watchers.values.forEach { it.stop() }
+            watchers.clear()
         }
 
         /**
@@ -952,6 +1019,19 @@ class KotlinAnalysisAPISession private constructor(
                 }
                 ?.distinct()
                 ?: emptyList()
+    }
+
+    /**
+     * `true` when [path] is an existing Kotlin file under this session's source roots that the
+     * session does not know, i.e. it was created after the session was built.
+     *
+     * @param path absolute path of a source file
+     * @return whether the session has to be rebuilt to analyse [path]
+     */
+    fun isMissingSourceFile(path: String): Boolean {
+        if (path in fileMap || !path.endsWith(".kt")) return false
+        val file = Path.of(path)
+        return watchedRoots.any { file.startsWith(it) } && Files.isRegularFile(file)
     }
 
     /**

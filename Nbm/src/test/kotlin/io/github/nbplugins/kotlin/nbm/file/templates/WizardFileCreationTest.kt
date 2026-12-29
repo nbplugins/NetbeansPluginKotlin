@@ -16,20 +16,12 @@ import utils.KotlinTestCase
 import java.nio.charset.StandardCharsets
 
 /**
- * Reproduces the bug where files produced by the New Kotlin Class wizard
- * appear correctly in the editor but the Navigator (KaStructureScanner)
- * shows nothing.
+ * Files produced by the New Kotlin Class wizard must show up in the Navigator
+ * ([KaStructureScanner]).
  *
- * Root cause: the K2 [KotlinAnalysisAPISession] is built once per project and
- * freezes its source-file list at construction time. Any file added later is
- * invisible to `getKtFileForPath`, so KaStructureScanner returns an empty
- * list. Calling [KotlinAnalysisAPISession.invalidate] after file creation
- * forces a rebuild on the next access and resolves the issue.
- *
- * The tests demonstrate this:
- *   - Reference file (already on disk at session-build time) → has structure.
- *   - File created at test time without invalidate → empty (regression guard).
- *   - File created at test time with invalidate → has structure (fix guard).
+ * The K2 [KotlinAnalysisAPISession] reads its source-file list at construction time.
+ * A file added later becomes visible because the session is invalidated, either by
+ * its source watcher or explicitly, as the wizard does.
  */
 class WizardFileCreationTest : KotlinTestCase("Wizard file creation", "wizardCreate") {
 
@@ -50,12 +42,10 @@ class WizardFileCreationTest : KotlinTestCase("Wizard file creation", "wizardCre
     }
 
     /**
-     * Regression guard: a file created **without** invalidating the K2 session
-     * stays invisible to KaStructureScanner. If this ever starts returning
-     * items, the K2 session has gained auto-discovery — and the explicit
-     * invalidate in the wizard becomes redundant.
+     * A file created **without** an explicit invalidate is picked up by the session's
+     * source watcher.
      */
-    fun testRegression_WithoutInvalidate_ProducesEmpty() {
+    fun testWithoutInvalidate_ProducesStructure() {
         val name = "NoInvalidate"
         val createdFile = dir.createData(name, "kt")
         val lock = createdFile.lock()
@@ -68,10 +58,7 @@ class WizardFileCreationTest : KotlinTestCase("Wizard file creation", "wizardCre
         }
 
         val n = structureItemCount("$name.kt")
-        assertEquals(
-            "NoInvalidate.kt: K2 session built before file creation does not see it",
-            0, n,
-        )
+        assertTrue("NoInvalidate.kt should yield ≥1 structure item, got $n", n >= 1)
     }
 
     /**

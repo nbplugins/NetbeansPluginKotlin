@@ -494,4 +494,47 @@ class KotlinAnalysisAPISessionTest : KotlinTestCase("K2 Analysis API session", "
             mainSrcDir.deleteRecursively()
         }
     }
+
+    /**
+     * A source file created on disk after the session was built (by git, an agent or any other
+     * external tool) must be visible to the next [KotlinAnalysisAPISession.getSession] call.
+     */
+    fun testFileCreatedAfterSessionIsVisibleInNextSession() {
+        val before = KotlinAnalysisAPISession.getSession(project)
+        val folder = FileUtil.toFileObject(File(before.fileMap.keys.first()).parentFile)
+        val created = folder.createData("CreatedLater", "kt")
+        try {
+            val after = KotlinAnalysisAPISession.getSession(project)
+            assertNotNull("new file must be part of the session", after.getKtFileForPath(created.path))
+        } finally {
+            created.delete()
+        }
+    }
+
+    /**
+     * [KotlinAnalysisAPISession.getSessionContaining] must not depend on file events: a file
+     * written behind the back of NetBeans filesystems is found as well.
+     */
+    fun testGetSessionContainingRebuildsForUnreportedFile() {
+        val before = KotlinAnalysisAPISession.getSession(project)
+        val created = File(File(before.fileMap.keys.first()).parentFile, "Unreported.kt")
+        created.writeText("class Unreported")
+        try {
+            assertTrue(before.isMissingSourceFile(created.path))
+            val after = KotlinAnalysisAPISession.getSessionContaining(project, created.path)
+            assertNotNull("new file must be part of the session", after.getKtFileForPath(created.path))
+            assertSame(after, KotlinAnalysisAPISession.getSessionContaining(project, created.path))
+        } finally {
+            created.delete()
+        }
+    }
+
+    /** Files outside the source roots or absent on disk never force a rebuild. */
+    fun testIsMissingSourceFileIgnoresForeignAndAbsentFiles() {
+        val wrapper = KotlinAnalysisAPISession.getSession(project)
+        val root = File(wrapper.fileMap.keys.first()).parentFile
+        assertFalse(wrapper.isMissingSourceFile(wrapper.fileMap.keys.first()))
+        assertFalse(wrapper.isMissingSourceFile(File(root, "NoSuchFile.kt").path))
+        assertFalse(wrapper.isMissingSourceFile("/nowhere/Other.kt"))
+    }
 }
