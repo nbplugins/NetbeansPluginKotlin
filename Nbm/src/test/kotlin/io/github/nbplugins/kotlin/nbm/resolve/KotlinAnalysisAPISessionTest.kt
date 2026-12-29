@@ -21,6 +21,7 @@ import com.intellij.psi.util.PsiTreeUtil
 import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
 import org.jetbrains.kotlin.analysis.api.analyze
 import org.jetbrains.kotlin.analysis.api.components.KaDiagnosticCheckerFilter
+import io.github.nbplugins.kotlin.nbm.projectsextensions.KotlinProjectHelper
 import org.jetbrains.kotlin.idea.references.mainReference
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtFile
@@ -536,5 +537,36 @@ class KotlinAnalysisAPISessionTest : KotlinTestCase("K2 Analysis API session", "
         assertFalse(wrapper.isMissingSourceFile(wrapper.fileMap.keys.first()))
         assertFalse(wrapper.isMissingSourceFile(File(root, "NoSuchFile.kt").path))
         assertFalse(wrapper.isMissingSourceFile("/nowhere/Other.kt"))
+    }
+
+    /** A rebuilt session must keep the text of documents that have unsaved changes. */
+    fun testRebuiltSessionKeepsUnsavedEditorContent() {
+        val path = KotlinAnalysisAPISession.getSession(project).fileMap.keys
+            .first { it.endsWith("checkTypeMismatch.kt") }
+        val dataObject = DataObject.find(FileUtil.toFileObject(File(path)))
+        val editor = dataObject.lookup.lookup(EditorCookie::class.java)
+        val document = editor.openDocument()
+        val marker = "// unsaved marker\n"
+        document.insertString(0, marker, null)
+        try {
+            KotlinAnalysisAPISession.invalidate(project)
+            val rebuilt = KotlinAnalysisAPISession.getSession(project)
+            assertTrue(rebuilt.getKtFileForPath(path)!!.text.startsWith(marker))
+        } finally {
+            document.remove(0, marker.length)
+            dataObject.isModified = false
+        }
+    }
+
+    /** Closing a project releases its session and stops watching its source roots. */
+    fun testProjectCloseReleasesWatchers() {
+        val before = KotlinAnalysisAPISession.getSession(project)
+        assertTrue(KotlinAnalysisAPISession.isWatching(project))
+
+        with(KotlinProjectHelper) { project.removeProjectCache() }
+
+        assertFalse(KotlinAnalysisAPISession.isWatching(project))
+        assertNull(KotlinAnalysisAPISession.forProject(before.session.project))
+        assertNotSame(before, KotlinAnalysisAPISession.getSession(project))
     }
 }

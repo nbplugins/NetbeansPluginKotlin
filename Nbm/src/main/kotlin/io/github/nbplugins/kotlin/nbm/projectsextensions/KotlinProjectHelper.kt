@@ -69,6 +69,7 @@ object KotlinProjectHelper {
         kotlinSources.remove(this)
         extendedClassPaths.remove(this)
         fullClasspaths.remove(this)
+        KotlinAnalysisAPISession.dispose(this)
     }
 
     fun Project.getKotlinSources(): KotlinSources? {

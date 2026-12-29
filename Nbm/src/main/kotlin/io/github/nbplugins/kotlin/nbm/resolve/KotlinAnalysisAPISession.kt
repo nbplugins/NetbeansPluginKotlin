@@ -779,11 +779,28 @@ class KotlinAnalysisAPISession private constructor(
         fun getBuildScopedSession(nbProject: NBProject): KotlinAnalysisAPISession =
             buildScopedCache.getOrPut(nbProject) { createSession(nbProject, buildScoped = true) }
 
+        /**
+         * Releases everything held for [nbProject]: its sessions and the watchers on its source
+         * roots. Call when the project is closed.
+         *
+         * @param nbProject the project being closed
+         */
+        @Synchronized
+        fun dispose(nbProject: NBProject) {
+            listOfNotNull(cache[nbProject], buildScopedCache[nbProject])
+                .forEach { byProject.remove(it.session.project) }
+            invalidate(nbProject)
+            watchers.keys.filter { it.first == nbProject }.forEach { watchers.remove(it)?.stop() }
+        }
+
+        /** `true` while source roots of [nbProject] are being watched. */
+        internal fun isWatching(nbProject: NBProject): Boolean = watchers.keys.any { it.first == nbProject }
+
         /** Builds a project session and keeps a [SourceRootsWatcher] on its source roots. */
         private fun createSession(nbProject: NBProject, buildScoped: Boolean): KotlinAnalysisAPISession =
             KotlinAnalysisAPISession(nbProject, buildScoped) { roots ->
                 watch(nbProject, buildScoped, roots)
-            }
+            }.also { it.restoreModifiedDocuments() }
 
         /**
          * Watches [roots] for [nbProject]. The watcher outlives invalidations and is replaced only
@@ -1082,6 +1099,23 @@ class KotlinAnalysisAPISession private constructor(
                     ?.document
             }.getOrNull() ?: return@forEach
             updateFileContent(path, document.getText(0, document.length))
+        }
+    }
+
+    /**
+     * Installs the text of every document with unsaved changes into this freshly built session,
+     * which has read the older on-disk content. The parser restores only the file it is parsing,
+     * so other files would otherwise be resolved against their saved versions.
+     */
+    private fun restoreModifiedDocuments() {
+        org.openide.loaders.DataObject.getRegistry().modifiedSet.forEach { dataObject ->
+            val path = dataObject.primaryFile.path
+            if (path !in fileMap) return@forEach
+            val document = dataObject.lookup.lookup(org.openide.cookies.EditorCookie::class.java)
+                ?.document ?: return@forEach
+            var text = ""
+            document.render { text = document.getText(0, document.length) }
+            updateFileContent(path, text)
         }
     }
 
