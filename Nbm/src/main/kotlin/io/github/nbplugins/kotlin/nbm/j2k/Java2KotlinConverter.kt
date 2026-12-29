@@ -125,7 +125,7 @@ object Java2KotlinConverter {
     ): String? {
         val ideaProject = session.session.project
 
-        val javaVirtualFile = session.fileMap[javaFileObject.path]
+        val javaVirtualFile = session.findSourceFile(javaFileObject.path)
         if (javaVirtualFile == null) {
             cleanup(kotlinFileObject)
             showError("${javaFileObject.path} is not part of the project's source roots.")

@@ -572,11 +572,15 @@ class KotlinAnalysisAPISessionTest : KotlinTestCase("K2 Analysis API session", "
         assertNotSame(before, KotlinAnalysisAPISession.getSession(project))
     }
 
-    /** Session paths must have the [org.openide.filesystems.FileObject.getPath] form on every OS. */
-    fun testSessionPathsMatchFileObjectPaths() {
-        val paths = KotlinAnalysisAPISession.getSession(project).fileMap.keys
-        assertFalse(paths.isEmpty())
-        paths.forEach { assertEquals(FileUtil.toFileObject(File(it)).path, it) }
+    /** Files are found by the native path as well as by the `FileObject.path` form. */
+    fun testLookupAcceptsNativeAndFileObjectPaths() {
+        val session = KotlinAnalysisAPISession.getSession(project)
+        val native = session.fileMap.keys.first { it.endsWith(".kt") }
+        listOf(native, FileUtil.toFileObject(File(native)).path).forEach { path ->
+            assertNotNull(session.findSourceFile(path))
+            assertNotNull(session.getKtFileForPath(path))
+            assertFalse(session.isMissingSourceFile(path))
+        }
     }
 
     /**

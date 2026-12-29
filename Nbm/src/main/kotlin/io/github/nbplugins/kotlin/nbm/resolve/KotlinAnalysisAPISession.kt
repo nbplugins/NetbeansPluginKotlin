@@ -127,6 +127,14 @@ class KotlinAnalysisAPISession private constructor(
     val fileMap: Map<String, LightVirtualFile>
 
     /**
+     * Returns the in-memory file of this session for [path], given with either separator.
+     *
+     * @param path absolute path of a source file
+     * @return the session file, or `null` if the session does not contain it
+     */
+    fun findSourceFile(path: String): LightVirtualFile? = fileMap[path.toSessionPath()]
+
+    /**
      * Absolute paths whose in-memory content is owned by a long-running operation.
      *
      * See [freezeFileContent]. A concurrent set because NetBeans parser tasks call
@@ -1046,7 +1054,7 @@ class KotlinAnalysisAPISession private constructor(
      * @return whether the session has to be rebuilt to analyse [path]
      */
     fun isMissingSourceFile(path: String): Boolean {
-        if (path in fileMap || !path.endsWith(".kt")) return false
+        if (path.toSessionPath() in fileMap || !path.endsWith(".kt")) return false
         val file = Path.of(path)
         return watchedRoots.any { file.startsWith(it) } && Files.isRegularFile(file)
     }
@@ -1061,11 +1069,13 @@ class KotlinAnalysisAPISession private constructor(
      * @param path absolute path of the source file
      * @return the K2-session-owned [KtFile], or `null` if not found
      */
-    fun getKtFileForPath(path: String): KtFile? =
-        session.modulesWithFiles.values
+    fun getKtFileForPath(path: String): KtFile? {
+        val sessionPath = path.toSessionPath()
+        return session.modulesWithFiles.values
             .flatten()
             .filterIsInstance<KtFile>()
-            .firstOrNull { it.virtualFile?.path == path }
+            .firstOrNull { it.virtualFile?.path == sessionPath }
+    }
 
     /**
      * Updates the in-editor content of a source file so that the session's [KtFile] PSI
@@ -1110,7 +1120,7 @@ class KotlinAnalysisAPISession private constructor(
     private fun restoreModifiedDocuments() {
         org.openide.loaders.DataObject.getRegistry().modifiedSet.forEach { dataObject ->
             val path = dataObject.primaryFile.path
-            if (path !in fileMap) return@forEach
+            if (path.toSessionPath() !in fileMap) return@forEach
             val document = dataObject.lookup.lookup(org.openide.cookies.EditorCookie::class.java)
                 ?.document ?: return@forEach
             // Deliberately without Document.render: the caller holds the session-cache monitor,
@@ -1146,7 +1156,7 @@ class KotlinAnalysisAPISession private constructor(
      * @param path absolute path of the file the caller takes ownership of
      */
     fun freezeFileContent(path: String) {
-        frozenPaths.add(path)
+        frozenPaths.add(path.toSessionPath())
     }
 
     /**
@@ -1155,11 +1165,11 @@ class KotlinAnalysisAPISession private constructor(
      * @param path absolute path of the file the caller releases
      */
     fun unfreezeFileContent(path: String) {
-        frozenPaths.remove(path)
+        frozenPaths.remove(path.toSessionPath())
     }
 
     fun updateFileContent(path: String, text: String) {
-        if (path in frozenPaths) return
+        if (path.toSessionPath() in frozenPaths) return
         applyFileContent(path, text)
     }
 
@@ -1187,7 +1197,7 @@ class KotlinAnalysisAPISession private constructor(
      * @param text content to install
      */
     private fun applyFileContent(path: String, text: String) {
-        val lvf = fileMap[path] ?: return
+        val lvf = fileMap[path.toSessionPath()] ?: return
         if (lvf.content.toString() == text) return
         lvf.setContent(null, text, true)
         // Transplant a freshly-parsed PSI tree from a non-physical KtFile into the session's
@@ -1266,6 +1276,12 @@ class KotlinAnalysisAPISession private constructor(
 // ---------------------------------------------------------------------------
 
 /**
+ * Converts a path to the form session files are keyed by. Session keys use the native separator,
+ * while [org.openide.filesystems.FileObject.getPath] uses `/` on every OS; callers pass either.
+ */
+private fun String.toSessionPath(): String = replace('/', File.separatorChar)
+
+/**
  * Walks every source root recursively and creates a [SourceLightVirtualFile] for each
  * `.kt` and `.java` source file, reading its current content from disk.
  *
@@ -1286,9 +1302,7 @@ private fun scanSourceFiles(sourceRoots: List<Path>): List<SourceLightVirtualFil
                 }
                 runCatching {
                     val content = Files.readString(file)
-                    // Forward slashes on every OS, as in FileObject.path, which callers look files up by.
-                    val path = file.toString().replace(File.separatorChar, '/')
-                    result += SourceLightVirtualFile(name, fileType, content, path)
+                    result += SourceLightVirtualFile(name, fileType, content, file.toString())
                 }.onFailure { ex ->
                     KotlinLogger.INSTANCE.logWarning(
                         "KotlinAnalysisAPISession: failed to read source file $file: $ex"
