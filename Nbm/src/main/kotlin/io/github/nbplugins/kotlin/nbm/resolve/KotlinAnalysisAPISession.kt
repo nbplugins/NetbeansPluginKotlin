@@ -81,7 +81,8 @@ private class SourceLightVirtualFile(
 class KotlinAnalysisAPISession private constructor(
     moduleName: String,
     binaryJars: List<Path>,
-    sourceRoots: List<Path>
+    sourceRoots: List<Path>,
+    onSourceRootsKnown: (Set<Path>) -> Unit = {},
 ) {
     /**
      * Secondary constructor that derives [moduleName], [binaryJars], and [sourceRoots]
@@ -89,13 +90,21 @@ class KotlinAnalysisAPISession private constructor(
      *
      * @param nbProject the NetBeans project this session analyses
      */
-    private constructor(nbProject: NBProject, buildScoped: Boolean = false) : this(
+    private constructor(
+        nbProject: NBProject,
+        buildScoped: Boolean,
+        onSourceRootsKnown: (Set<Path>) -> Unit,
+    ) : this(
         moduleName = nbProject.projectDirectory.name,
         // Preserve the owner's normal dependency classpath. Passing build-wide roots here would
         // classify sibling compiled output as a second copy of the same source declarations.
         binaryJars = collectBinaryJars(nbProject, collectSourceRoots(nbProject)),
         sourceRoots = if (buildScoped) collectBuildSourceRoots(nbProject) else collectSourceRoots(nbProject),
+        onSourceRootsKnown = onSourceRootsKnown,
     )
+
+    /** All directories this session read sources from, sibling Gradle modules included. */
+    private val watchedRoots: Set<Path>
 
     /**
      * The underlying K2 standalone analysis session.
@@ -116,6 +125,14 @@ class KotlinAnalysisAPISession private constructor(
      * (a new session with fresh LVFs is created on [invalidate]).
      */
     val fileMap: Map<String, LightVirtualFile>
+
+    /**
+     * Returns the in-memory file of this session for [path], given with either separator.
+     *
+     * @param path absolute path of a source file
+     * @return the session file, or `null` if the session does not contain it
+     */
+    fun findSourceFile(path: String): LightVirtualFile? = fileMap[path.toSessionPath()]
 
     /**
      * Absolute paths whose in-memory content is owned by a long-running operation.
@@ -154,6 +171,11 @@ class KotlinAnalysisAPISession private constructor(
         KotlinLogger.INSTANCE.logInfo(
             "KotlinAnalysisAPISession '$moduleName': sibling Kotlin source roots (${siblingSourceRoots.size}) = $siblingSourceRoots"
         )
+
+        // Reported before scanning, so that a file appearing during the (slow) session build
+        // still invalidates the session.
+        watchedRoots = (sourceRoots + siblingSourceRoots).toSet()
+        onSourceRootsKnown(watchedRoots)
 
         // Scan source roots and create in-memory LVFs so that updateFileContent() can keep
         // the session's KtFile PSI in sync with live editor snapshots without rebuilding.
@@ -364,6 +386,8 @@ class KotlinAnalysisAPISession private constructor(
     companion object {
         private val cache = hashMapOf<NBProject, KotlinAnalysisAPISession>()
         private val buildScopedCache = hashMapOf<NBProject, KotlinAnalysisAPISession>()
+
+        private val watchers = hashMapOf<Pair<NBProject, Boolean>, SourceRootsWatcher>()
 
         /** Secondary index by the underlying IntelliJ [com.intellij.openapi.project.Project] — see [forProject]. */
         private val byProject = hashMapOf<com.intellij.openapi.project.Project, KotlinAnalysisAPISession>()
@@ -729,7 +753,27 @@ class KotlinAnalysisAPISession private constructor(
          */
         @Synchronized
         fun getSession(nbProject: NBProject): KotlinAnalysisAPISession =
-            cache.getOrPut(nbProject) { KotlinAnalysisAPISession(nbProject) }
+            cache.getOrPut(nbProject) { createSession(nbProject, buildScoped = false) }
+
+        /**
+         * Returns the session of [nbProject] for parsing the file at [path], rebuilding it first
+         * when the file lies under its source roots but appeared after it was built.
+         *
+         * File events of external changes can arrive late, so the parser cannot rely on
+         * [SourceRootsWatcher] alone.
+         *
+         * @param nbProject the project that owns the file
+         * @param path absolute path of the file about to be analysed
+         * @return the session, containing [path] if it is a readable source of the project
+         */
+        @Synchronized
+        fun getSessionContaining(nbProject: NBProject, path: String): KotlinAnalysisAPISession {
+            val current = getSession(nbProject)
+            if (!current.isMissingSourceFile(path)) return current
+            KotlinLogger.INSTANCE.logInfo("KotlinAnalysisAPISession: $path is new, rebuilding the session")
+            invalidate(nbProject)
+            return getSession(nbProject)
+        }
 
         /**
          * Returns the K2 session containing the owner and writable Kotlin sources from its related
@@ -741,7 +785,53 @@ class KotlinAnalysisAPISession private constructor(
          */
         @Synchronized
         fun getBuildScopedSession(nbProject: NBProject): KotlinAnalysisAPISession =
-            buildScopedCache.getOrPut(nbProject) { KotlinAnalysisAPISession(nbProject, buildScoped = true) }
+            buildScopedCache.getOrPut(nbProject) { createSession(nbProject, buildScoped = true) }
+
+        /**
+         * Releases everything held for [nbProject]: its sessions and the watchers on its source
+         * roots. Call when the project is closed.
+         *
+         * @param nbProject the project being closed
+         */
+        @Synchronized
+        fun dispose(nbProject: NBProject) {
+            listOfNotNull(cache[nbProject], buildScopedCache[nbProject])
+                .forEach { byProject.remove(it.session.project) }
+            invalidate(nbProject)
+            watchers.keys.filter { it.first == nbProject }.forEach { watchers.remove(it)?.stop() }
+        }
+
+        /** `true` while source roots of [nbProject] are being watched. */
+        internal fun isWatching(nbProject: NBProject): Boolean = watchers.keys.any { it.first == nbProject }
+
+        /** Builds a project session and keeps a [SourceRootsWatcher] on its source roots. */
+        private fun createSession(nbProject: NBProject, buildScoped: Boolean): KotlinAnalysisAPISession =
+            KotlinAnalysisAPISession(nbProject, buildScoped) { roots ->
+                watch(nbProject, buildScoped, roots)
+            }.also { it.restoreModifiedDocuments() }
+
+        /**
+         * Watches [roots] for [nbProject]. The watcher outlives invalidations and is replaced only
+         * when the set of roots changes.
+         */
+        private fun watch(nbProject: NBProject, buildScoped: Boolean, roots: Set<Path>) {
+            val key = nbProject to buildScoped
+            if (watchers[key]?.roots == roots) return
+            watchers.remove(key)?.stop()
+            watchers[key] = SourceRootsWatcher(roots) { onSourcesChanged(nbProject) }.also { it.start() }
+        }
+
+        /**
+         * Invalidates the sessions of [nbProject] after a source change on disk.
+         *
+         * Skipped while a session has frozen content: the Java-to-Kotlin conversion writes files
+         * itself and invalidates the session when it is done.
+         */
+        @Synchronized
+        private fun onSourcesChanged(nbProject: NBProject) {
+            if (cache[nbProject]?.hasFrozenContent == true) return
+            invalidate(nbProject)
+        }
 
         /**
          * Removes all cached sessions from the cache.
@@ -754,6 +844,8 @@ class KotlinAnalysisAPISession private constructor(
             cache.clear()
             buildScopedCache.clear()
             byProject.clear()
+            watchers.values.forEach { it.stop() }
+            watchers.clear()
         }
 
         /**
@@ -955,6 +1047,19 @@ class KotlinAnalysisAPISession private constructor(
     }
 
     /**
+     * `true` when [path] is an existing Kotlin file under this session's source roots that the
+     * session does not know, i.e. it was created after the session was built.
+     *
+     * @param path absolute path of a source file
+     * @return whether the session has to be rebuilt to analyse [path]
+     */
+    fun isMissingSourceFile(path: String): Boolean {
+        if (path.toSessionPath() in fileMap || !path.endsWith(".kt")) return false
+        val file = Path.of(path)
+        return watchedRoots.any { file.startsWith(it) } && Files.isRegularFile(file)
+    }
+
+    /**
      * Returns the K2 [KtFile] owned by this session whose virtual file path equals [path],
      * or `null` if no source file with that path is registered in this session's source module.
      *
@@ -964,11 +1069,13 @@ class KotlinAnalysisAPISession private constructor(
      * @param path absolute path of the source file
      * @return the K2-session-owned [KtFile], or `null` if not found
      */
-    fun getKtFileForPath(path: String): KtFile? =
-        session.modulesWithFiles.values
+    fun getKtFileForPath(path: String): KtFile? {
+        val sessionPath = path.toSessionPath()
+        return session.modulesWithFiles.values
             .flatten()
             .filterIsInstance<KtFile>()
-            .firstOrNull { it.virtualFile?.path == path }
+            .firstOrNull { it.virtualFile?.path == sessionPath }
+    }
 
     /**
      * Updates the in-editor content of a source file so that the session's [KtFile] PSI
@@ -1006,6 +1113,25 @@ class KotlinAnalysisAPISession private constructor(
     }
 
     /**
+     * Installs the text of every document with unsaved changes into this freshly built session,
+     * which has read the older on-disk content. The parser restores only the file it is parsing,
+     * so other files would otherwise be resolved against their saved versions.
+     */
+    private fun restoreModifiedDocuments() {
+        org.openide.loaders.DataObject.getRegistry().modifiedSet.forEach { dataObject ->
+            val path = dataObject.primaryFile.path
+            if (path.toSessionPath() !in fileMap) return@forEach
+            val document = dataObject.lookup.lookup(org.openide.cookies.EditorCookie::class.java)
+                ?.document ?: return@forEach
+            // Deliberately without Document.render: the caller holds the session-cache monitor,
+            // and the editor asks for it while holding the document lock. A read torn by a
+            // concurrent edit fails or is replaced when that file is parsed again.
+            runCatching { document.getText(0, document.length) }
+                .onSuccess { updateFileContent(path, it) }
+        }
+    }
+
+    /**
      * `true` while at least one file's content is frozen by [freezeFileContent].
      *
      * The Java-to-Kotlin converter is the only caller of [freezeFileContent], so this marks a
@@ -1030,7 +1156,7 @@ class KotlinAnalysisAPISession private constructor(
      * @param path absolute path of the file the caller takes ownership of
      */
     fun freezeFileContent(path: String) {
-        frozenPaths.add(path)
+        frozenPaths.add(path.toSessionPath())
     }
 
     /**
@@ -1039,11 +1165,11 @@ class KotlinAnalysisAPISession private constructor(
      * @param path absolute path of the file the caller releases
      */
     fun unfreezeFileContent(path: String) {
-        frozenPaths.remove(path)
+        frozenPaths.remove(path.toSessionPath())
     }
 
     fun updateFileContent(path: String, text: String) {
-        if (path in frozenPaths) return
+        if (path.toSessionPath() in frozenPaths) return
         applyFileContent(path, text)
     }
 
@@ -1071,7 +1197,7 @@ class KotlinAnalysisAPISession private constructor(
      * @param text content to install
      */
     private fun applyFileContent(path: String, text: String) {
-        val lvf = fileMap[path] ?: return
+        val lvf = fileMap[path.toSessionPath()] ?: return
         if (lvf.content.toString() == text) return
         lvf.setContent(null, text, true)
         // Transplant a freshly-parsed PSI tree from a non-physical KtFile into the session's
@@ -1148,6 +1274,12 @@ class KotlinAnalysisAPISession private constructor(
 // ---------------------------------------------------------------------------
 // Private helpers
 // ---------------------------------------------------------------------------
+
+/**
+ * Converts a path to the form session files are keyed by. Session keys use the native separator,
+ * while [org.openide.filesystems.FileObject.getPath] uses `/` on every OS; callers pass either.
+ */
+private fun String.toSessionPath(): String = replace('/', File.separatorChar)
 
 /**
  * Walks every source root recursively and creates a [SourceLightVirtualFile] for each

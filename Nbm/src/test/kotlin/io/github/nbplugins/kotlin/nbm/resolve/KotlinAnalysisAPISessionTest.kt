@@ -21,6 +21,7 @@ import com.intellij.psi.util.PsiTreeUtil
 import org.jetbrains.kotlin.analysis.api.KaExperimentalApi
 import org.jetbrains.kotlin.analysis.api.analyze
 import org.jetbrains.kotlin.analysis.api.components.KaDiagnosticCheckerFilter
+import io.github.nbplugins.kotlin.nbm.projectsextensions.KotlinProjectHelper
 import org.jetbrains.kotlin.idea.references.mainReference
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtFile
@@ -31,6 +32,8 @@ import org.openide.loaders.DataObject
 import utils.KotlinTestCase
 import java.io.File
 import java.nio.file.Files
+import javax.swing.event.DocumentEvent
+import javax.swing.event.DocumentListener
 
 /**
  * Unit tests for [KotlinAnalysisAPISession].
@@ -492,6 +495,131 @@ class KotlinAnalysisAPISessionTest : KotlinTestCase("K2 Analysis API session", "
         } finally {
             siblingModuleBase.deleteRecursively()
             mainSrcDir.deleteRecursively()
+        }
+    }
+
+    /**
+     * A source file created on disk after the session was built (by git, an agent or any other
+     * external tool) must be visible to the next [KotlinAnalysisAPISession.getSession] call.
+     */
+    fun testFileCreatedAfterSessionIsVisibleInNextSession() {
+        val before = KotlinAnalysisAPISession.getSession(project)
+        val folder = FileUtil.toFileObject(File(before.fileMap.keys.first()).parentFile)
+        val created = folder.createData("CreatedLater", "kt")
+        try {
+            val after = KotlinAnalysisAPISession.getSession(project)
+            assertNotNull("new file must be part of the session", after.getKtFileForPath(created.path))
+        } finally {
+            created.delete()
+        }
+    }
+
+    /**
+     * [KotlinAnalysisAPISession.getSessionContaining] must not depend on file events: a file
+     * written behind the back of NetBeans filesystems is found as well.
+     */
+    fun testGetSessionContainingRebuildsForUnreportedFile() {
+        val before = KotlinAnalysisAPISession.getSession(project)
+        val created = File(File(before.fileMap.keys.first()).parentFile, "Unreported.kt")
+        created.writeText("class Unreported")
+        try {
+            assertTrue(before.isMissingSourceFile(created.path))
+            val after = KotlinAnalysisAPISession.getSessionContaining(project, created.path)
+            assertNotNull("new file must be part of the session", after.getKtFileForPath(created.path))
+            assertSame(after, KotlinAnalysisAPISession.getSessionContaining(project, created.path))
+        } finally {
+            created.delete()
+        }
+    }
+
+    /** Files outside the source roots or absent on disk never force a rebuild. */
+    fun testIsMissingSourceFileIgnoresForeignAndAbsentFiles() {
+        val wrapper = KotlinAnalysisAPISession.getSession(project)
+        val root = File(wrapper.fileMap.keys.first()).parentFile
+        assertFalse(wrapper.isMissingSourceFile(wrapper.fileMap.keys.first()))
+        assertFalse(wrapper.isMissingSourceFile(File(root, "NoSuchFile.kt").path))
+        assertFalse(wrapper.isMissingSourceFile("/nowhere/Other.kt"))
+    }
+
+    /** A rebuilt session must keep the text of documents that have unsaved changes. */
+    fun testRebuiltSessionKeepsUnsavedEditorContent() {
+        val path = KotlinAnalysisAPISession.getSession(project).fileMap.keys
+            .first { it.endsWith("checkTypeMismatch.kt") }
+        val dataObject = DataObject.find(FileUtil.toFileObject(File(path)))
+        val editor = dataObject.lookup.lookup(EditorCookie::class.java)
+        val document = editor.openDocument()
+        val marker = "// unsaved marker\n"
+        document.insertString(0, marker, null)
+        try {
+            KotlinAnalysisAPISession.invalidate(project)
+            val rebuilt = KotlinAnalysisAPISession.getSession(project)
+            assertTrue(rebuilt.getKtFileForPath(path)!!.text.startsWith(marker))
+        } finally {
+            document.remove(0, marker.length)
+            dataObject.isModified = false
+        }
+    }
+
+    /** Closing a project releases its session and stops watching its source roots. */
+    fun testProjectCloseReleasesWatchers() {
+        val before = KotlinAnalysisAPISession.getSession(project)
+        assertTrue(KotlinAnalysisAPISession.isWatching(project))
+
+        with(KotlinProjectHelper) { project.removeProjectCache() }
+
+        assertFalse(KotlinAnalysisAPISession.isWatching(project))
+        assertNull(KotlinAnalysisAPISession.forProject(before.session.project))
+        assertNotSame(before, KotlinAnalysisAPISession.getSession(project))
+    }
+
+    /** Files are found by the native path as well as by the `FileObject.path` form. */
+    fun testLookupAcceptsNativeAndFileObjectPaths() {
+        val session = KotlinAnalysisAPISession.getSession(project)
+        val native = session.fileMap.keys.first { it.endsWith(".kt") }
+        listOf(native, FileUtil.toFileObject(File(native)).path).forEach { path ->
+            assertNotNull(session.findSourceFile(path))
+            assertNotNull(session.getKtFileForPath(path))
+            assertFalse(session.isMissingSourceFile(path))
+        }
+    }
+
+    /**
+     * Rebuilding a session must not wait for a document lock: the editor holds it while its
+     * lexer asks for the session, which would deadlock.
+     */
+    fun testRebuildDoesNotWaitForDocumentLock() {
+        val path = KotlinAnalysisAPISession.getSession(project).fileMap.keys
+            .first { it.endsWith("checkTypeMismatch.kt") }
+        val dataObject = DataObject.find(FileUtil.toFileObject(File(path)))
+        val document = dataObject.lookup.lookup(EditorCookie::class.java).openDocument()
+        val marker = "// unsaved marker\n"
+        document.insertString(0, marker, null)
+        try {
+            KotlinAnalysisAPISession.invalidate(project)
+            val rebuild = Thread { KotlinAnalysisAPISession.getSession(project) }
+            var finished = false
+            // A document notifies its listeners while holding its write lock.
+            val listener = object : DocumentListener {
+                override fun insertUpdate(e: DocumentEvent) {
+                    rebuild.start()
+                    rebuild.join(60_000)
+                    finished = !rebuild.isAlive
+                }
+                override fun removeUpdate(e: DocumentEvent) {}
+                override fun changedUpdate(e: DocumentEvent) {}
+            }
+            document.addDocumentListener(listener)
+            try {
+                document.insertString(0, " ", null)
+            } finally {
+                document.removeDocumentListener(listener)
+                document.remove(0, 1)
+            }
+            rebuild.join()
+            assertTrue("session rebuild waited for the document write lock", finished)
+        } finally {
+            document.remove(0, marker.length)
+            dataObject.isModified = false
         }
     }
 }

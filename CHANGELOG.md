@@ -1,3 +1,5 @@
+- Fixed missing Navigator tree and semantic highlighting in Kotlin files created outside the editor after the project was opened.
+
 # 0.12.15 (2026-12-16)
 
 - Added the full Apache 2.0 license text and attribution notices to the plugin distribution and project metadata.

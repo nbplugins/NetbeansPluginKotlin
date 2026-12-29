@@ -52,6 +52,7 @@ class GradleProjectOpenedHook(private val project: Project) : ProjectOpenedHook(
 
     override fun projectClosed() {
         ProjectCodeStyleStorage.onProjectClosed(project)
+        with(KotlinProjectHelper) { project.removeProjectCache() }
     }
 
 }
