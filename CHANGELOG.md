@@ -1,4 +1,4 @@
-# 0.12 (2026-12-31)
+# 0.12.18 (2026-12-31)
 
 - Fixed missing Navigator tree and semantic highlighting in Kotlin files created outside the editor after the project was opened.
 
