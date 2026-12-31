@@ -109,6 +109,65 @@ jobs:
           java-version: ${{ env.JAVA_VERSION }}
           distribution: ${{ env.JAVA_DISTRIBUTION }}
           cache: maven
+      - name: Set version
+        run: mvn versions:set -DnewVersion=${{ needs.calc_ver.outputs.project_ver }} --batch-mode
+      - name: Build and test
+        run: mvn install --batch-mode
+      # A re-run must not fail on, or replace, an .nbm that is already on the release
+      - name: Check for an existing release asset
+        id: asset
+        if: needs.calc_ver.outputs.release_flag == 'ON'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          COUNT=$(gh release view "${{ needs.calc_ver.outputs.release_tag }}" --json assets \
+            -q '[.assets[] | select(.name | endswith(".nbm"))] | length')
+          if [[ "$COUNT" != "0" ]]; then
+            echo "present=true" >> $GITHUB_OUTPUT
+          fi
+      - name: Upload artifact and release asset
+        uses: nanoufo/action-upload-artifacts-and-release-assets@v2
+        with:
+          path: Nbm/target/*.nbm
+          upload-release-files: ${{ needs.calc_ver.outputs.release_flag == 'ON' && steps.asset.outputs.present != 'true' }}
+          release-upload-url: ${{ needs.calc_ver.outputs.release_upload_url }}
+
+  release:
+    needs: [calc_ver, build]
+    if: needs.calc_ver.outputs.release_flag == 'ON' && github.repository == 'nbplugins/NetbeansPluginKotlin'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish GitHub Release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          REL_TAG="${{ needs.calc_ver.outputs.release_tag }}"
+          IS_DRAFT=$(gh release view "$REL_TAG" --json isDraft -q .isDraft 2>/dev/null || echo "true")
+          if [[ "$IS_DRAFT" == "false" ]]; then
+            echo "GitHub Release already published."
+          else
+            gh release edit "$REL_TAG" --draft=false --repo ${{ github.repository }}
+          fi
+
+  # Runs after the GitHub release so that a Maven Central failure cannot block it.
+  # To publish again, re-run this job, or run the workflow manually on the release tag.
+  central:
+    needs: [calc_ver, build, release]
+    if: needs.calc_ver.outputs.release_flag == 'ON' && github.repository == 'nbplugins/NetbeansPluginKotlin'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Checkout submodules/Kotlin (sparse)
+        run: git submodule update --init submodules/Kotlin
+      - name: Checkout submodules/IntellijCommunity (sparse)
+        run: git submodule update --init submodules/IntellijCommunity
+      - uses: actions/setup-java@v4
+        with:
+          java-version: ${{ env.JAVA_VERSION }}
+          distribution: ${{ env.JAVA_DISTRIBUTION }}
+          cache: maven
           server-id: central
           server-username: MAVEN_USERNAME
           server-password: MAVEN_PASSWORD
@@ -116,10 +175,9 @@ jobs:
           gpg-passphrase: MAVEN_GPG_PASSPHRASE
       - name: Set version
         run: mvn versions:set -DnewVersion=${{ needs.calc_ver.outputs.project_ver }} --batch-mode
-      - name: Build and test
-        run: mvn install --batch-mode
-      - name: Deploy to Maven Central (release only)
-        if: needs.calc_ver.outputs.release_flag == 'ON' && github.repository == 'nbplugins/NetbeansPluginKotlin'
+      - name: Build
+        run: mvn install -DskipTests --batch-mode
+      - name: Deploy to Maven Central
         run: |
           VERSION="${{ needs.calc_ver.outputs.project_ver }}"
           STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
@@ -143,26 +201,3 @@ jobs:
           MAVEN_USERNAME: ${{ secrets.CENTRAL_TOKEN_USERNAME }}
           MAVEN_PASSWORD: ${{ secrets.CENTRAL_TOKEN_PASSWORD }}
           MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
-      - name: Upload artifact and release asset
-        uses: nanoufo/action-upload-artifacts-and-release-assets@v2
-        with:
-          path: Nbm/target/*.nbm
-          upload-release-files: ${{ needs.calc_ver.outputs.release_flag == 'ON' }}
-          release-upload-url: ${{ needs.calc_ver.outputs.release_upload_url }}
-
-  release:
-    needs: [calc_ver, build]
-    if: needs.calc_ver.outputs.release_flag == 'ON' && github.repository == 'nbplugins/NetbeansPluginKotlin'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Publish GitHub Release
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          REL_TAG="${{ needs.calc_ver.outputs.release_tag }}"
-          IS_DRAFT=$(gh release view "$REL_TAG" --json isDraft -q .isDraft 2>/dev/null || echo "true")
-          if [[ "$IS_DRAFT" == "false" ]]; then
-            echo "GitHub Release already published."
-          else
-            gh release edit "$REL_TAG" --draft=false --repo ${{ github.repository }}
-          fi

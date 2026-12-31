@@ -765,6 +765,10 @@
             <groupId>org.apache.maven.plugins</groupId>
             <artifactId>maven-source-plugin</artifactId>
             <configuration>
+              <!-- The includes below also replace the filters of the project resources,
+                   one of which is the repository root (for LICENSE and NOTICE): without
+                   this the whole repository with its submodules gets into the JAR. -->
+              <excludeResources>true</excludeResources>
               <includes>
                 <include>**/*.java</include>
                 <include>**/*.kt</include>
